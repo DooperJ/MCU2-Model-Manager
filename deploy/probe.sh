@@ -8,7 +8,7 @@ echo "== renderer"; grep -E 'load_ego|set_wheel_type|Loading ego|avg frame' /var
 echo "== gear (P is expected while parked)"
 ldvs 2>/dev/null | tr ',' '\n' | grep -iE 'shift|gear|park' | head -40 | while read -r n; do echo "$n = $(timeout 2 lv "$n" 2>&1 | head -c 120)"; done
 echo "== downloads"; curl --version | head -1
-for u in "https://github.com/DooperJ/tesla-model3-f1-rb22.git/info/refs?service=git-upload-pack" https://raw.githubusercontent.com/DooperJ/tesla-model3-f1-rb22/HEAD/README.md \
-         https://codeload.github.com/DooperJ/tesla-model3-f1-rb22/zip/HEAD "https://gitlab.com/gitlab-org/gitlab-test.git/info/refs?service=git-upload-pack"; do
+for u in "https://github.com/DooperJ/tesla-apviz-models.git/info/refs?service=git-upload-pack" https://raw.githubusercontent.com/DooperJ/tesla-apviz-models/HEAD/README.md \
+         https://codeload.github.com/DooperJ/tesla-apviz-models/zip/HEAD "https://gitlab.com/gitlab-org/gitlab-test.git/info/refs?service=git-upload-pack"; do
     curl -sL -m 40 -o /dev/null -w "%{http_code} %{size_download} bytes %{time_total} s  $u\n" "$u"
 done

@@ -13,7 +13,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return 2;
     ManagerConfig c;
     c.home = argv[1];
-    c.builtin = "https://github.com/DooperJ/tesla-model3-f1-rb22";
+    c.builtin = "https://github.com/DooperJ/tesla-apviz-models";
     int i = 2;
     for (; i < argc && std::string(argv[i]) != "--"; ++i) {
         const std::string a = argv[i], k = a.substr(0, a.find('=')), v = a.substr(a.find('=') + 1);

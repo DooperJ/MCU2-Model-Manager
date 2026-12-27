@@ -18,7 +18,7 @@ std::atomic<bool> g_stop{false}, g_reload{false};
 
 int main(int argc, char** argv) {
     std::string run = "/run/thirdparty/apviz-models", home = "/home/thirdparty/apviz-models";
-    std::string builtin = "https://github.com/DooperJ/tesla-model3-f1-rb22";
+    std::string builtin = "https://github.com/DooperJ/tesla-apviz-models";
     for (int i = 1; i < argc; i += 2) {
         const std::string a = argv[i], v = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--run-dir" && !v.empty()) run = v;

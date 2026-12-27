@@ -1,6 +1,6 @@
 # 模型仓库的目录与文件规范
 
-适用于所有给“车辆模型”应用使用的仓库。内置仓库是 `DooperJ/tesla-model3-f1-rb22`，本地在 `/root/code/Model/publish`，按本规范整理的内容在分支 `apviz-models`（未推送）。
+适用于所有给“车辆模型”应用使用的仓库。内置仓库是 `DooperJ/tesla-apviz-models`，本地在 `/root/code/Model/publish`，直接用 `main` 分支。
 
 ## 仓库
 

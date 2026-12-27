@@ -83,7 +83,7 @@ void test_parts() {
     Repo r;
     std::string e;
     const auto link = [&](const std::string& s) { r = {}; e.clear(); return Repo::parse(s, r, e) ? r.link() : "!" + e; };
-    CHECK(link("https://github.com/DooperJ/tesla-model3-f1-rb22") == "https://github.com/DooperJ/tesla-model3-f1-rb22" && r.host == Repo::Host::GitHub && r.title() == "DooperJ/tesla-model3-f1-rb22");
+    CHECK(link("https://github.com/DooperJ/tesla-apviz-models") == "https://github.com/DooperJ/tesla-apviz-models" && r.host == Repo::Host::GitHub && r.title() == "DooperJ/tesla-apviz-models");
     CHECK(link(" github.com/a/b.git/ ") == "https://github.com/a/b");
     CHECK(link("https://github.com/a/b/tree/feature/x") == "https://github.com/a/b@feature/x");
     CHECK(link("https://github.com/a/b@v1.2") == "https://github.com/a/b@v1.2" && r.ref == "v1.2");
@@ -439,7 +439,7 @@ void test_page(const std::string& pics, const std::string& shots) {
         s.version = 1;
         const auto model = [&](const std::string& key, const std::string& name, State st) {
             ModelView m;
-            m.key = key; m.name = name; m.version = "1.1"; m.author = "DooperJ"; m.state = st; m.download = 6500000; m.source = "DooperJ/tesla-model3-f1-rb22"; m.spin = f1; m.shots = f1_shots; m.pictures = true;
+            m.key = key; m.name = name; m.version = "1.1"; m.author = "DooperJ"; m.state = st; m.download = 6500000; m.source = "DooperJ/tesla-apviz-models"; m.spin = f1; m.shots = f1_shots; m.pictures = true;
             m.text = "1:1 比例的 2026 规则 F1 赛车。灯光、转向、刹车与实车同步，开门时车轮向外拔出，开前后备箱时前后翼会动作，充电时显示充电线。";
             if (!f1.empty()) m.cover = f1[0];
             return m;
@@ -450,7 +450,7 @@ void test_page(const std::string& pics, const std::string& shots) {
         s.models[3].new_version = "1.2";
         s.models[3].news = "修复行车时影子错位。";
         s.factory_active = false;
-        s.sources = {{"a", "https://github.com/DooperJ/tesla-model3-f1-rb22", "DooperJ/tesla-model3-f1-rb22", "2 个模型", true, true, false, 2},
+        s.sources = {{"a", "https://github.com/DooperJ/tesla-apviz-models", "DooperJ/tesla-apviz-models", "2 个模型", true, true, false, 2},
                      {"b", "https://gitlab.com/group/sub/cars", "group/sub/cars", "不是可用的模型仓库（没有 apviz.json）", false, true, true, 0},
                      {"c", "https://github.com/x/y", "x/y @dev", "已停用", false, false, false, 0}};
         const auto shot = [&](const char* name) {
