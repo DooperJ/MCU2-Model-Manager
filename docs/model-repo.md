@@ -37,17 +37,19 @@ models/<id>/preview/          # spin_00…71.jpg 环绕图（每 5° 一张）�
 
 ## 导入一个成品包
 
+内置仓库的两款车用 `/root/code/Model/tools/release.sh <id> <版本>`，它会调用下面两个工具，流程见 `/root/code/Model/CLAUDE.md`。单独使用：
+
 ```sh
 cd <仓库>                    # 先在 apviz.json 写好该模型的条目
-/root/code/CarPlay.V2/model-manager/tools/import_model.py . sf26 /root/code/Model/release/<目录>/ap_visualization.zip
+/root/code/CarPlay.V2/model-manager/tools/import_model.py . sf26 <成品包>
 /root/code/CarPlay.V2/model-manager/tools/pack.py --check .
 ```
 
 它从成品包里取出与原厂包不同的文件，渲染预览图，更新清单。成品包有多余或缺少的文件会报错。
 
-## 本地成品目录
+## 完整包
 
-`/root/code/Model/release/<id>-v<版本>/`，内有 `ap_visualization.zip` 和 `README.md`。已有的 `v1`、`v1.1`、`v1.2` 是 RB22 的旧命名，不改名。
+不进 git，也不留在开发机。存放在工作站 `/srv/ai/car-model/release/<id>-v<版本>/`，本地 `/root/code/Model/release/<id>-v<版本>/` 只有 `README.md` 和 `SHA256SUMS`。
 
 ## 提交与推送
 

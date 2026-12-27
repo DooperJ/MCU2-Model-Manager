@@ -22,6 +22,12 @@
 | `src/window.*` | 窗口、EGL、触控（来自 `remote-link`） |
 | `factory/` | 原厂模型的预览图 |
 
+## 与其他仓库的关系
+
+- 本应用（只在本地的 git）不含任何模型，内置订阅公开仓库 `DooperJ/tesla-apviz-models`。更新模型只推送那个仓库，不用重装应用。
+- 模型的源码在 `/root/code/Model`（只在本地的 git），公开仓库的本地副本是它里面的 `publish/`。全貌见 `/root/code/Model/CLAUDE.md`。
+- 外层的 `CarPlay.V2` 忽略本目录，两边各自提交。
+
 ## 模型仓库
 
 目录、清单和导入步骤见 [模型仓库规范](docs/model-repo.md)。`tools/import_model.py` 从成品包生成差异文件、预览图和清单。
@@ -45,7 +51,7 @@ ssh car-ssh 'sh /home/thirdparty/apviz-models/scripts/register.sh'   # 黑屏约
 
 日志 `/run/thirdparty/apviz-models/log`，数据在 `/home/thirdparty/apviz-models/data`。远程添加仓库：编辑 `data/state/sources.json`（`{"sources":[{"link":"…"}]}`），再 `pkill -HUP -x apviz-modelsd`。
 
-## 还没有在车上验证
+## 车上验证情况（2026-12-27）
 
-- 挡位名称 `VAPI_shiftState` 是推测的。读不到时不会阻止切换，只靠页面上的“请保持 P 挡”确认，所以上车后要先用 `probe.sh` 查实。
-- 车机访问 GitHub / GitLab、`apviz` 日志的判断、页面显示和触控。
+- 已验证：检查更新、下载、预览、切换到 SF-26，约 54 到 58 帧。挡位名称 `VAPI_shiftState` 正确，行驶中是 `D`；锁车时读不到值。
+- 未验证：换回原厂、熄屏时等待、车机重启后自动恢复，以及 P 挡时 `VAPI_shiftState` 的值。
