@@ -160,9 +160,9 @@ struct World {
         script(t.dir + "/lv", "cat " + car + "/gear\n");
         write_file(car + "/gear", "P\n");
         // curl: each address is a file in web/, / written as %
-        script(t.dir + "/curl", "[ \"$1\" = -q ] || exit 2\nfor a; do case \"$a\" in -K) exit 2;; --url|--output) k=${a#--};; *) [ -z \"$k\" ] || echo \"$k = $a\"; k=;; esac; done > " + t.dir + "/cfg.$$\nI=0\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do n=$((n-1)); echo $n 000; done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
+        script(t.dir + "/curl", "[ \"$1\" = -q ] || exit 2\nfor a; do case \"$a\" in -K) exit 2;; --url|--output) k=${a#--};; *) [ -z \"$k\" ] || echo \"$k = $a\"; k=;; esac; done > " + t.dir + "/cfg.$$\nI=0\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do n=$((n-1)); echo @$n 000 >&2; done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
                "R=0\nwhile read -r k e v; do case $k in url) u=$(echo \"$v\" | tr -d '\"' | sed 's#^https://##; s#/#%#g');; output) o=$(echo \"$v\" | tr -d '\"')\n"
-               "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo $I 200; R=0; else echo $I 404; R=22; fi; I=$((I+1));; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
+               "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo @$I 200 >&2; R=0; else echo @$I 404 >&2; R=22; fi; I=$((I+1));; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
         cfg.home = t.dir + "/home";
         cfg.builtin = "https://github.com/me/cars";
         cfg.curl = {t.dir + "/curl"};

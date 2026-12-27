@@ -175,7 +175,7 @@ std::string sha256_file(const std::string& path) {
 // --- Programs ---
 
 int run(const std::vector<std::string>& args, const std::string& input, std::string* output, int timeout_ms,
-        const std::atomic<bool>* cancel, const std::function<void()>& poll) {
+        const std::atomic<bool>* cancel, const std::function<void()>& poll, bool with_errors) {
     int in[2], out[2];
     if (::pipe2(in, O_CLOEXEC) != 0) return -1;
     if (::pipe2(out, O_CLOEXEC) != 0) { ::close(in[0]); ::close(in[1]); return -1; }
@@ -191,6 +191,7 @@ int run(const std::vector<std::string>& args, const std::string& input, std::str
         ::signal(SIGPIPE, SIG_DFL);
         ::dup2(in[0], 0);
         ::dup2(out[1], 1);
+        if (with_errors) ::dup2(out[1], 2);
         ::execvp(argv[0], argv.data());
         ::_exit(127);
     }

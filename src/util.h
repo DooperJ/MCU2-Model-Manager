@@ -36,7 +36,7 @@ std::string sha256_file(const std::string& path); // "" if it cannot be read
 // Runs a program with `input` as its stdin. Returns its exit code, -1 if it could not run, was killed, took too
 // long or `cancel` became true. `poll` is called while it runs.
 int run(const std::vector<std::string>& args, const std::string& input, std::string* output, int timeout_ms,
-        const std::atomic<bool>* cancel = nullptr, const std::function<void()>& poll = {});
+        const std::atomic<bool>* cancel = nullptr, const std::function<void()>& poll = {}, bool with_errors = false); // with_errors: stderr goes to `output` too
 
 // "a/b.c" below some folder: no "..", nothing absolute, nothing odd.
 bool safe_path(const std::string& p);

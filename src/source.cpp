@@ -235,12 +235,16 @@ bool parse_manifest(const std::string& text, std::vector<Model>& out, std::strin
 // --- Downloads ---
 
 namespace {
-// Lines "<number> <HTTP code>", in the order they ended.
+// Lines "@<number> <HTTP code>", in the order they ended, between curl's own messages. They come over stderr: what
+// curl writes to stdout is kept back until it ends.
 std::vector<std::pair<size_t, std::string>> parse_codes(const std::string& text) {
     std::vector<std::pair<size_t, std::string>> v;
     std::istringstream in(text.substr(0, text.rfind('\n') + 1));
-    std::string c;
-    for (size_t k; in >> k >> c;) v.emplace_back(k, c);
+    for (std::string l; std::getline(in, l);) {
+        unsigned k = 0;
+        char c[8];
+        if (std::sscanf(l.c_str(), "@%u %7s", &k, c) == 2) v.emplace_back(k, c);
+    }
     return v;
 }
 bool useless(int exit_code) { // it does not know an option, or is not there
@@ -255,7 +259,7 @@ std::vector<std::string> Fetch::request(const std::string& url, const std::strin
     const size_t sp = url.find(' ');
     std::vector<std::string> a = {"--silent", "--show-error", "--location", "--fail", "--globoff", "--connect-timeout", "8",
                                   "--speed-limit", "300", "--speed-time", "10", "--user-agent", "apviz-models", "--proto", "=https", "--proto-redir", "=https",
-                                  "--max-filesize", std::to_string(max), "--write-out", std::to_string(number) + " %{http_code}\\n"};
+                                  "--max-filesize", std::to_string(max), "--write-out", "%{stderr}@" + std::to_string(number) + " %{http_code}\\n"};
     if (sp != std::string::npos) a.insert(a.end(), {"--header", url.substr(sp + 1)});
     a.insert(a.end(), {"--url", url.substr(0, sp), "--output", to});
     return a;
@@ -278,7 +282,7 @@ Fetch::Result Fetch::first(const std::vector<std::string>& urls, const std::stri
         for (const auto& [k, c] : parse_codes(codes)) if (best == urls.size() && k < urls.size() && c == "200" && file_size(part(k)) >= 0) best = k;
         enough = cancel || best < urls.size();
     };
-    const int code = run(args, "", &codes, 25000, &enough, look);
+    const int code = run(args, "", &codes, 25000, &enough, look, true);
     if (!cancel) look();
     Result r = Result::Offline;
     if (cancel) r = Result::Cancelled;
@@ -315,7 +319,7 @@ Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>
             int64_t n = 0;
             for (const auto& i : items) n += std::max<int64_t>(0, file_size(i.to));
             progress(n);
-        });
+        }, true);
         if (cancel) return Result::Cancelled;
         if (useless(code)) return Result::Broken;
         std::vector<std::string> http(todo.size(), "000");
