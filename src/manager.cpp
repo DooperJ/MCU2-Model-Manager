@@ -321,7 +321,7 @@ void Manager::touch() {
         x.enabled = src.enabled;
         x.count = static_cast<int>(src.models.size());
         x.trouble = src.enabled && !src.error.empty();
-        x.status = !src.enabled ? "已停用" : !src.error.empty() ? src.error : src.known ? std::to_string(x.count) + " 个模型" : "还没有检查";
+        x.status = !src.enabled ? "已停用" : !src.error.empty() ? src.error : src.known ? std::to_string(x.count) + " 个模型" : job_.kind == Job::Kind::Check ? "正在检查…" : "还没有检查";
         s.sources.push_back(x);
         if (!src.enabled) continue;
         for (const auto& m : src.models) {
@@ -476,14 +476,14 @@ void Manager::do_check(const std::string& only) {
         bool drop = false;
         Fetch::Result r = Fetch::Result::Ok;
         const auto offline = [&] { return r == Fetch::Result::Broken ? "车机上的下载工具不能用" : "连不上 " + host + "，稍后再试"; };
-        r = fetch.get({{{t.repo.refs_url()}, refs, 32 << 20}}, cancel_);
+        r = fetch.first(t.repo.commit_urls(), refs, 32 << 20, cancel_);
         if (r == Fetch::Result::Cancelled) return;
-        if (r == Fetch::Result::NotFound) { error = "找不到这个仓库，或者它不是公开的"; drop = true; }
+        if (r == Fetch::Result::NotFound) { error = t.repo.ref.empty() ? "找不到这个仓库，或者它不是公开的" : "找不到这个仓库或 " + t.repo.ref + "，或者它不是公开的"; drop = true; }
         else if (r != Fetch::Result::Ok) error = offline();
         else if ((commit = find_commit(read_file(refs), t.repo.ref)).empty()) { error = t.repo.ref.empty() ? "仓库是空的" : "仓库里没有 " + t.repo.ref; drop = true; }
         const bool same = error.empty() && t.known && commit == t.commit;
         if (error.empty() && !same) {
-            r = fetch.get({{t.repo.file_urls(commit, "apviz.json"), file, 4 << 20}}, cancel_);
+            r = fetch.first(t.repo.manifest_urls(commit, "apviz.json"), file, 4 << 20, cancel_);
             if (r == Fetch::Result::Cancelled) return;
             if (r == Fetch::Result::NotFound) { error = "不是可用的模型仓库（没有 apviz.json）"; drop = true; }
             else if (r != Fetch::Result::Ok) error = offline();
@@ -532,6 +532,14 @@ bool Manager::get_pictures(const Repo& r, const std::string& commit, const Model
     std::vector<Fetch::Item> items;
     std::set<std::string> names;
     for (const auto* f : want) if (names.insert(picture_name(*f)).second) items.push_back({r.file_urls(commit, f->path), d + "/" + picture_name(*f) + ".part", f->size, f->size});
+    // The first one shows which address is the better one now.
+    if (items.size() > 1 && items[0].urls.size() > 1) {
+        size_t better = 0;
+        if (Fetch(cfg_.curl).first(items[0].urls, d + "/first", items[0].max, cancel_, &better) == Fetch::Result::Ok) {
+            for (auto& i : items) std::rotate(i.urls.begin(), i.urls.begin() + static_cast<long>(better), i.urls.end());
+        }
+        ::unlink((d + "/first").c_str());
+    }
     // Each one is shown as soon as it is complete.
     std::set<const ModelFile*> looked;
     const auto take = [&](int64_t) {

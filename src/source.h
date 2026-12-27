@@ -21,14 +21,16 @@ struct Repo {
     std::string title() const; // owner/repo
     std::string id() const;    // short name for files
 
-    std::string refs_url() const;
-    // Several addresses for the same thing, best first.
-    std::vector<std::string> file_urls(const std::string& commit, const std::string& path) const;
+    // Several addresses for the same thing: some of GitHub's names are often out of reach.
+    // An address may be followed by " " and a header.
+    std::vector<std::string> commit_urls() const;                                                      // see find_commit()
+    std::vector<std::string> manifest_urls(const std::string& commit, const std::string& path) const;   // only from the host itself
+    std::vector<std::string> file_urls(const std::string& commit, const std::string& path) const;       // also from a mirror: check the SHA-256
     std::vector<std::string> archive_urls(const std::string& commit) const;
 };
 
-// The commit of `ref` in the answer to refs_url(), "" if it is not there.
-std::string find_commit(const std::string& refs, const std::string& ref);
+// The commit of `ref` in the answer of one of commit_urls(), "" if it is not there.
+std::string find_commit(const std::string& answer, const std::string& ref);
 
 struct ModelFile { std::string path, sha256; int64_t size = 0; };
 struct Shot { std::string title; ModelFile file; };
@@ -59,8 +61,11 @@ public:
     explicit Fetch(std::vector<std::string> curl) : curl_(std::move(curl)) {}
     // All of them, or an error. `progress` gets the bytes that have arrived.
     Result get(const std::vector<Item>& items, const std::atomic<bool>& cancel, const std::function<void(int64_t)>& progress = {}) const;
+    // Asks all the addresses at once and takes what comes first; `winner` gets its number.
+    Result first(const std::vector<std::string>& urls, const std::string& to, int64_t max, const std::atomic<bool>& cancel, size_t* winner = nullptr) const;
 
 private:
+    std::vector<std::string> request(const std::string& url, const std::string& to, int64_t max, size_t number) const;
     std::vector<std::string> curl_;
 };
 

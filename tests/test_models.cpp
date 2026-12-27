@@ -91,11 +91,14 @@ void test_parts() {
     CHECK(link("gitlab+https://git.example.com:8443/g/p@main") == "gitlab+https://git.example.com:8443/g/p@main" && link(r.link()) == r.link());
     for (const char* bad : {"", "https://github.com/a", "https://github.com/a/b/c", "http://github.com/a/b", "git@github.com:a/b.git", "https://example.com/a/b",
                             "https://github.com/a/b\"c", "https://github.com/a/..", "https://github.com/a/b@x\ny", "https://gitlab.com/a", "github+https://x.com/a/b"}) CHECK(link(bad)[0] == '!' && e.size() > 6);
+    CHECK(Repo::parse("https://github.com/a/b@v1", r, e) && r.commit_urls()[1] == "https://api.github.com/repos/a/b/commits/v1 Accept: application/vnd.github.sha");
+    CHECK(r.file_urls("c0", "p/q.jpg")[1] == "https://cdn.jsdelivr.net/gh/a/b@c0/p/q.jpg" && r.manifest_urls("c0", "x").size() == 3);
+    for (const auto& u : r.manifest_urls("c0", "x")) CHECK(u.find("jsdelivr") == std::string::npos);
     const std::string c(40, 'a'), d(40, 'b'), t(40, 'c'), u(40, 'd');
     const auto line = [](std::string s) { char n[5]; std::snprintf(n, 5, "%04zx", s.size() + 4); return n + s; };
     std::string refs = line("# service=git-upload-pack\n") + "0000" + line(c + " HEAD" + std::string(1, '\0') + "symref=HEAD:refs/heads/main\n") + line(c + " refs/heads/main\n") +
                        line(d + " refs/heads/dev\n") + line(t + " refs/tags/v1\n") + line(u + " refs/tags/v1^{}\n") + line(t + " refs/tags/v2\n") + "0000";
-    CHECK(find_commit(refs, "") == c && find_commit(refs, "dev") == d && find_commit(refs, "v1") == u && find_commit(refs, "v2") == t && find_commit(refs, "no").empty());
+    CHECK(find_commit(refs, "") == c && find_commit(refs, "dev") == d && find_commit(refs, "v1") == u && find_commit(refs, "v2") == t && find_commit(refs, "no").empty() && find_commit(d, "dev") == d);
     CHECK(find_commit("<html>", "").empty() && find_commit("", "").empty() && find_commit("ffff" + c, "").empty());
 
     CHECK(parse_gear("P\n") == Gear::Park && parse_gear("VAPI_shiftState = \"D\"") == Gear::Other && parse_gear("GEAR_PARK") == Gear::Park && parse_gear("SNA") == Gear::Unknown && parse_gear("") == Gear::Unknown);
@@ -352,6 +355,22 @@ void test_sources() {
         b.start();
         b.check(true);
         CHECK(settled(b) && b.snapshot().sources[0].status.find("下载工具") != std::string::npos);
+    }
+    // github.com and the raw files cannot be reached: the API and the mirror do as well.
+    {
+        World v;
+        v.publish("github.com/me/cars", '5', {});
+        const std::string c(40, '5'), web = v.web + "/";
+        CHECK(::rename((web + "raw.githubusercontent.com%me%cars%" + c + "%apviz.json").c_str(), (web + "api.github.com%repos%me%cars%contents%apviz.json?ref=" + c).c_str()) == 0);
+        for (const char* n : {"0", "1"}) CHECK(::rename((web + "raw.githubusercontent.com%me%cars%" + c + "%preview%spin_0" + n + ".jpg").c_str(), (web + "cdn.jsdelivr.net%gh%me%cars@" + c + "%preview%spin_0" + n + ".jpg").c_str()) == 0);
+        ::unlink((web + "github.com%me%cars.git%info%refs?service=git-upload-pack").c_str());
+        write_file(web + "api.github.com%repos%me%cars%commits%HEAD", c);
+        Manager b(v.cfg);
+        b.start();
+        b.check(true);
+        CHECK(settled(b) && b.snapshot().models.size() == 1 && !b.snapshot().sources[0].trouble);
+        b.pictures(b.snapshot().models[0].key);
+        CHECK(settled(b) && b.snapshot().models[0].pictures);
     }
     // Offline: what was known stays.
     write_file(w.web + "/offline", "");

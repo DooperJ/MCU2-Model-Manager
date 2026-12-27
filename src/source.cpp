@@ -102,11 +102,22 @@ std::string Repo::link() const {
 }
 std::string Repo::title() const { return base.substr(base.find('/', 8) + 1) + (ref.empty() ? "" : " @" + ref); }
 std::string Repo::id() const { return sha256(link()).substr(0, 12); }
-std::string Repo::refs_url() const { return base + ".git/info/refs?service=git-upload-pack"; }
+std::vector<std::string> Repo::commit_urls() const {
+    const std::string refs = base + ".git/info/refs?service=git-upload-pack";
+    if (host == Host::GitLab) return {refs};
+    return {refs, "https://api.github.com/repos" + base.substr(18) + "/commits/" + (ref.empty() ? "HEAD" : ref) + " Accept: application/vnd.github.sha"};
+}
+
+std::vector<std::string> Repo::manifest_urls(const std::string& commit, const std::string& path) const {
+    if (host == Host::GitLab) return file_urls(commit, path);
+    return {"https://raw.githubusercontent.com" + base.substr(18) + "/" + commit + "/" + path,
+            "https://api.github.com/repos" + base.substr(18) + "/contents/" + path + "?ref=" + commit + " Accept: application/vnd.github.raw",
+            base + "/raw/" + commit + "/" + path};
+}
 
 std::vector<std::string> Repo::file_urls(const std::string& commit, const std::string& path) const {
     if (host == Host::GitLab) return {base + "/-/raw/" + commit + "/" + path};
-    return {"https://raw.githubusercontent.com" + base.substr(18) + "/" + commit + "/" + path, base + "/raw/" + commit + "/" + path};
+    return {"https://raw.githubusercontent.com" + base.substr(18) + "/" + commit + "/" + path, "https://cdn.jsdelivr.net/gh" + base.substr(18) + "@" + commit + "/" + path};
 }
 std::vector<std::string> Repo::archive_urls(const std::string& commit) const {
     if (host == Host::GitLab) return {base + "/-/archive/" + commit + "/model.zip"};
@@ -114,6 +125,7 @@ std::vector<std::string> Repo::archive_urls(const std::string& commit) const {
 }
 
 std::string find_commit(const std::string& refs, const std::string& ref) {
+    if (refs.size() == 40 && refs.find_first_not_of("0123456789abcdef") == std::string::npos) return refs; // GitHub's API
     std::string branch, tag, peeled;
     for (size_t i = 0; i + 4 <= refs.size();) {
         const std::string len = refs.substr(i, 4);
@@ -222,26 +234,80 @@ bool parse_manifest(const std::string& text, std::vector<Model>& out, std::strin
 
 // --- Downloads ---
 
+namespace {
+// Lines "<number> <HTTP code>", in the order they ended.
+std::vector<std::pair<size_t, std::string>> parse_codes(const std::string& text) {
+    std::vector<std::pair<size_t, std::string>> v;
+    std::istringstream in(text.substr(0, text.rfind('\n') + 1));
+    std::string c;
+    for (size_t k; in >> k >> c;) v.emplace_back(k, c);
+    return v;
+}
+bool useless(int exit_code) { // it does not know an option, or is not there
+    if (exit_code != 2 && exit_code != 126 && exit_code != 127) return false;
+    LOGE(kTag, "curl cannot be used here: exit code %d", exit_code);
+    return true;
+}
+} // namespace
+
+// Plain arguments: the car's curl is built without -K and its settings file.
+std::vector<std::string> Fetch::request(const std::string& url, const std::string& to, int64_t max, size_t number) const {
+    const size_t sp = url.find(' ');
+    std::vector<std::string> a = {"--silent", "--show-error", "--location", "--fail", "--globoff", "--connect-timeout", "8",
+                                  "--speed-limit", "300", "--speed-time", "10", "--user-agent", "apviz-models", "--proto", "=https", "--proto-redir", "=https",
+                                  "--max-filesize", std::to_string(max), "--write-out", std::to_string(number) + " %{http_code}\\n"};
+    if (sp != std::string::npos) a.insert(a.end(), {"--header", url.substr(sp + 1)});
+    a.insert(a.end(), {"--url", url.substr(0, sp), "--output", to});
+    return a;
+}
+
+Fetch::Result Fetch::first(const std::vector<std::string>& urls, const std::string& to, int64_t max, const std::atomic<bool>& cancel, size_t* winner) const {
+    std::vector<std::string> args = curl_;
+    args.push_back("-q"); // no settings from elsewhere; has to be the first
+    if (urls.size() > 1) args.insert(args.end(), {"--parallel", "--parallel-immediate"});
+    const auto part = [&](size_t k) { return to + "." + std::to_string(k); };
+    for (size_t k = 0; k < urls.size(); ++k) {
+        if (k) args.push_back("--next");
+        const auto r = request(urls[k], part(k), max, k);
+        args.insert(args.end(), r.begin(), r.end());
+    }
+    std::string codes;
+    std::atomic<bool> enough{false};
+    size_t best = urls.size();
+    const auto look = [&] {
+        for (const auto& [k, c] : parse_codes(codes)) if (best == urls.size() && k < urls.size() && c == "200" && file_size(part(k)) >= 0) best = k;
+        enough = cancel || best < urls.size();
+    };
+    const int code = run(args, "", &codes, 25000, &enough, look);
+    if (!cancel) look();
+    Result r = Result::Offline;
+    if (cancel) r = Result::Cancelled;
+    else if (best < urls.size()) r = ::rename(part(best).c_str(), to.c_str()) == 0 ? Result::Ok : Result::Failed;
+    else if (useless(code)) r = Result::Broken;
+    else for (const auto& [k, c] : parse_codes(codes)) if (c == "404" || c == "401" || c == "422") r = Result::NotFound; // 403 is "too often" at the API
+    for (size_t k = 0; k < urls.size(); ++k) ::unlink(part(k).c_str());
+    if (r != Result::Ok && r != Result::Cancelled) for (const auto& [k, c] : parse_codes(codes)) if (k < urls.size()) LOGW(kTag, "HTTP %s: %s", c.c_str(), urls[k].c_str());
+    if (r == Result::Ok) LOGI(kTag, "from %s", urls[best].substr(8, urls[best].find('/', 8) - 8).c_str());
+    if (winner) *winner = best;
+    return r;
+}
+
 Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>& cancel, const std::function<void(int64_t)>& progress) const {
     std::vector<const Item*> todo;
     for (const auto& i : items) todo.push_back(&i);
     Result last = Result::Ok;
     size_t most = 1;
     for (const auto& i : items) most = std::max(most, i.urls.size());
-    // One call for all of them keeps the connection; what is missing is asked for at its other address.
+    // What is missing is asked for at its other address, and once more.
     for (size_t round = 0; round < most + 1 && !todo.empty(); ++round) {
-        // Plain arguments: the car's curl is built without -K and its settings file.
         std::vector<std::string> args = curl_;
-        args.push_back("-q"); // no settings from elsewhere; has to be the first
+        args.push_back("-q");
         if (todo.size() > 1) args.insert(args.end(), {"--parallel", "--parallel-max", "8"});
-        size_t number = 0;
-        for (const Item* i : todo) {
-            ::unlink(i->to.c_str());
-            if (i != todo.front()) args.push_back("--next");
-            args.insert(args.end(), {"--silent", "--show-error", "--location", "--fail", "--globoff", "--retry", "2", "--retry-delay", "1",
-                                     "--connect-timeout", "12", "--speed-limit", "300", "--speed-time", "20", "--user-agent", "apviz-models",
-                                     "--proto", "=https", "--proto-redir", "=https", "--max-filesize", std::to_string(i->max),
-                                     "--write-out", std::to_string(number++) + " %{http_code}\\n", "--url", i->urls[round % i->urls.size()], "--output", i->to});
+        for (size_t k = 0; k < todo.size(); ++k) {
+            ::unlink(todo[k]->to.c_str());
+            if (k) args.push_back("--next");
+            const auto r = request(todo[k]->urls[round % todo[k]->urls.size()], todo[k]->to, todo[k]->max, k);
+            args.insert(args.end(), r.begin(), r.end());
         }
         std::string codes;
         const int code = run(args, "", &codes, 15 * 60 * 1000, &cancel, [&] {
@@ -251,22 +317,17 @@ Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>
             progress(n);
         });
         if (cancel) return Result::Cancelled;
-        if (code == 2 || code == 126 || code == 127) { // it does not know an option, or is not there
-            LOGE(kTag, "curl cannot be used here: exit code %d", code);
-            return Result::Broken;
-        }
-        std::vector<std::string> http(todo.size(), "000"); // they end in any order
-        std::istringstream lines(codes);
-        std::string c;
-        for (size_t k; lines >> k >> c;) if (k < http.size()) http[k] = c;
+        if (useless(code)) return Result::Broken;
+        std::vector<std::string> http(todo.size(), "000");
+        for (const auto& [k, c] : parse_codes(codes)) if (k < http.size()) http[k] = c;
         std::vector<const Item*> left;
         last = Result::Ok;
         for (size_t k = 0; k < todo.size(); ++k) {
-            c = http[k];
+            const std::string& c = http[k];
             const int64_t n = file_size(todo[k]->to);
             if (c == "200" && n >= 0 && n <= todo[k]->max && (todo[k]->size < 0 ? code == 0 || todo.size() > 1 : n == todo[k]->size)) continue;
             left.push_back(todo[k]);
-            last = c == "000" ? Result::Offline : c == "404" || c == "401" || c == "403" ? Result::NotFound : Result::Failed;
+            last = c == "404" || c == "401" || c == "403" ? Result::NotFound : c == "000" || c == "200" ? Result::Offline : Result::Failed;
             LOGW(kTag, "HTTP %s, curl %d: %s", c.c_str(), code, todo[k]->urls[round % todo[k]->urls.size()].c_str());
         }
         todo = left;
