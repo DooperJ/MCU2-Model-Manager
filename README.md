@@ -22,17 +22,19 @@
 | `src/manager.*` | 任务线程、保存的状态、更新、回退 |
 | `src/page.*`、`src/picture.*` | 页面与预览图 |
 | `src/window.*` | 窗口、EGL、触控（来自 `remote-link`） |
-| `factory/` | 原厂模型的预览图 |
+| `factory/` | 原厂模型的预览图，由模型仓库的 `tools/render_preview.sh` 渲染 |
 
 ## 与其他仓库的关系
 
-- 本应用（只在本地的 git）不含任何模型，内置订阅公开仓库 `DooperJ/tesla-apviz-models`。更新模型只推送那个仓库，不用重装应用。
-- 模型的源码在 `/root/code/Model`（只在本地的 git），公开仓库的本地副本是它里面的 `publish/`。全貌见 `/root/code/Model/CLAUDE.md`。
-- 外层的 `CarPlay.V2` 忽略本目录，两边各自提交。
+- **模型仓库** [`tesla-apviz-models`](https://github.com/DooperJ/tesla-apviz-models)：公开，本应用内置订阅它。本地在同级目录 `../tesla-apviz-models`。更新模型只推送那个仓库，不用重装应用。
+- **格式约定**只写在模型仓库的 [docs/format.md](https://github.com/DooperJ/tesla-apviz-models/blob/main/docs/format.md)。改格式时，先改那里和它的工具，再改这里的 `src/source.*`。
+- **模型源码**在 `/root/code/Model`，只在本地。
+- **共用代码**来自 `../MCU2-CarPlay/src`：绘制、样式、日志和外壳进程。
+- 外层 `CarPlay.V2` 用子模块记录本应用和模型仓库的版本。
 
 ## 模型仓库
 
-目录、清单和导入步骤见 [模型仓库规范](docs/model-repo.md)。`tools/import_model.py` 从成品包生成差异文件、预览图和清单。
+目录、清单和导入工具见 `../tesla-apviz-models/docs/format.md`。
 
 - 一个仓库可以放多个模型，但下载任何一个都会取整个仓库，图片和文件不宜过多。
 
@@ -55,5 +57,6 @@ ssh car-ssh 'sh /home/thirdparty/apviz-models/scripts/register.sh'   # 黑屏约
 
 ## 车上验证情况（2026-12-27）
 
+- 新界面（与 CarPlay 统一的样式）还没有装到车上，下一版一起测试。
 - 已验证：检查更新、下载、预览、切换到 SF-26，约 54 到 58 帧。挡位名称 `VAPI_shiftState` 正确，行驶中是 `D`；锁车时读不到值。
 - 未验证：换回原厂、熄屏时等待、车机重启后自动恢复，以及 P 挡时 `VAPI_shiftState` 的值。
