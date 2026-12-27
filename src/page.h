@@ -72,7 +72,7 @@ private:
     std::vector<std::string> factory_spin_;
     std::vector<std::pair<std::string, std::string>> factory_shots_;
     carplay::Font font_;
-    carplay::Canvas canvas_;
+    carplay::Canvas canvas_, back_; // back_: the background alone
     PictureCache pictures_;
     Snapshot s_;
     int w_ = 0, h_ = 0;

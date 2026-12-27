@@ -1,6 +1,7 @@
 #include "page.h"
 
 #include "common/log.h"
+#include "ui/theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,11 +10,11 @@
 namespace models {
 
 using namespace carplay;
+using namespace carplay::theme;
 using State = ModelView::State;
 
 namespace {
-constexpr Color kText = rgb(0xF4F5F8), kDim = rgb(0x9AA0AE), kTile = rgb(0x171A23), kButton = rgb(0x2A2E3B), kDown = rgb(0x3A4052);
-constexpr Color kAccent = rgb(0x4C9BFF), kAccentTo = rgb(0x2563EB), kGreen = rgb(0x3DDC84), kAmber = rgb(0xFFB23E), kRed = rgb(0xFF5C5C);
+constexpr Color kScene = rgb(0x171A23); // what the preview pictures have around the car
 constexpr float kPixelsPerDegree = 5.2f; // of the finger
 
 std::string megabytes(int64_t n) {
@@ -193,14 +194,17 @@ bool Page::draw(int w, int h, const Snapshot& s) {
     if (toast_until_ && now >= toast_until_) { toast_until_ = 0; ++rev_; }
     if (screen_ == Screen::Detail) choose_picture();
     if (drawn_rev_ == rev_ && s.version == drawn_version_ && w == w_ && h == h_) return false;
-    if (w != w_ || h != h_) canvas_.resize(w, h);
+    const bool resized = w != w_ || h != h_;
     w_ = w;
     h_ = h;
     k_ = std::clamp(std::min(static_cast<float>(w) / 1180.0f, static_cast<float>(h) / 1040.0f), 0.5f, 1.25f);
     drawn_version_ = s.version;
     boxes_.clear();
-    canvas_.reset_clip();
-    canvas_.round_rect({-4, -4, static_cast<float>(w) + 8, static_cast<float>(h) + 8}, 0, rgb(0x0D0F15));
+    if (resized) {
+        back_.resize(w, h);
+        back_.backdrop(kBackTop, kBackBottom, w / 2.0f, h * 0.34f, 640 * k_, kAccent.alpha(0.18f));
+    }
+    canvas_ = back_;
     switch (screen_) {
         case Screen::Models: draw_models(); break;
         case Screen::Detail: draw_detail(); break;
@@ -214,14 +218,19 @@ bool Page::draw(int w, int h, const Snapshot& s) {
 }
 
 void Page::button(const RectF& r, const std::string& label, Hit id, const std::string& arg, int look, bool enabled) {
-    const float radius = std::min(r.h / 2, 22 * k_);
-    const bool down = enabled && pressed(id, arg);
-    if (!enabled) canvas_.round_rect(r, radius, rgb(0x1D2029));
-    else if (look == 1) canvas_.round_rect(r, radius, down ? kAccentTo : kAccent, kAccentTo);
-    else canvas_.round_rect(r, radius, down ? kDown : kButton);
+    const float radius = r.h / 2;
+    const bool down = enabled && pressed(id, arg), strong = enabled && look != 0;
+    if (!strong) {
+        canvas_.round_rect(r, radius, down ? kRaised : kButton);
+        canvas_.round_rect_stroke(r, radius, 1.5f * k_, kText.alpha(enabled ? 0.10f : 0.05f));
+    } else if (look == 1) {
+        canvas_.round_rect(r, radius, down ? kAccentTo : kAccentFrom, kAccentTo);
+    } else {
+        canvas_.round_rect(r, radius, down ? kRed.alpha(0.75f) : kRed);
+    }
     const float size = std::min(29 * k_, r.h * 0.42f);
-    canvas_.text(font_, font_.fit(label, size, r.w - 20 * k_, look == 1), r.cx(), r.cy() + size * 0.36f, size,
-                 !enabled ? rgb(0x666C7A) : look == 2 ? kRed : kText, look == 1, Canvas::Align::Center);
+    canvas_.text(font_, font_.fit(label, size, r.w - 40 * k_, strong), r.cx(), r.cy() + size * 0.36f, size,
+                 enabled ? kText : kTextOff, strong, Canvas::Align::Center);
     if (enabled) box(r, id, arg);
 }
 
@@ -260,7 +269,8 @@ void Page::header(const std::string& title, bool back) {
     float x = m;
     if (back) {
         const RectF b{m - 14 * s, 22 * s, 76 * s, 76 * s};
-        canvas_.round_rect(b, b.h / 2, pressed(Hit::Back) ? kDown : kButton);
+        canvas_.round_rect(b, b.h / 2, pressed(Hit::Back) ? kRaised : kButton);
+        canvas_.round_rect_stroke(b, b.h / 2, 1.5f * s, kText.alpha(0.10f));
         canvas_.line(b.cx() + 8 * s, b.cy() - 15 * s, b.cx() - 8 * s, b.cy(), 5 * s, kText);
         canvas_.line(b.cx() - 8 * s, b.cy(), b.cx() + 8 * s, b.cy() + 15 * s, 5 * s, kText);
         box(b, Hit::Back);
@@ -269,12 +279,13 @@ void Page::header(const std::string& title, bool back) {
     canvas_.text(font_, font_.fit(title, 38 * s, w_ - x - (back ? m : 420 * s), true), x, 74 * s, 38 * s, kText, true);
     if (back) return;
     const RectF seg{w_ - m - 340 * s, 24 * s, 340 * s, 72 * s};
-    canvas_.round_rect(seg, 22 * s, rgb(0x1A1D27));
+    canvas_.round_rect(seg, 22 * s, kTile);
     const struct { const char* label; Hit id; bool on; } tabs[] = {{"模型", Hit::TabModels, screen_ == Screen::Models}, {"订阅", Hit::TabSources, screen_ == Screen::Sources}};
     for (int i = 0; i < 2; ++i) {
         const RectF b{seg.x + i * seg.w / 2, seg.y, seg.w / 2, seg.h};
-        if (tabs[i].on) canvas_.round_rect(b.inset(7 * s), 16 * s, rgb(0x363C4E));
-        canvas_.text(font_, tabs[i].label, b.cx(), b.cy() + 10 * s, 28 * s, tabs[i].on ? kText : kDim, tabs[i].on, Canvas::Align::Center);
+        if (tabs[i].on) canvas_.round_rect(b.inset(7 * s), 15 * s, kAccentFrom, kAccentTo);
+        else if (pressed(tabs[i].id)) canvas_.round_rect(b.inset(7 * s), 15 * s, kTilePressed);
+        canvas_.text(font_, tabs[i].label, b.cx(), b.cy() + 10 * s, 28 * s, tabs[i].on ? kText : kTextDim, tabs[i].on, Canvas::Align::Center);
         box(b, tabs[i].id);
     }
 }
@@ -283,17 +294,17 @@ void Page::draw_models() {
     const float s = k_, m = 40 * s, gap = 28 * s, top = 120 * s;
     const float cw_all = w_ - 2 * m;
     const int cols = std::max(1, static_cast<int>((cw_all + gap) / (470 * s + gap)));
-    const float cw = (cw_all - gap * (cols - 1)) / cols, ph = cw / 1.6f, ch = ph + 104 * s;
+    const float cw = (cw_all - gap * (cols - 1)) / cols, edge = 12 * s, ph = (cw - 2 * edge) / 1.6f, ch = edge + ph + 104 * s;
     struct Card { std::string key, name, sub, badge, cover; Color color; bool active; };
     std::vector<Card> cards;
-    cards.push_back({"", "原厂模型", "Tesla Model 3", s_.factory_active ? "使用中" : "", factory_spin_.empty() ? "" : factory_spin_[0], kGreen, s_.factory_active});
+    cards.push_back({"", "原厂模型", "Tesla Model 3", s_.factory_active ? "使用中" : "", factory_spin_.empty() ? "" : factory_spin_[0], kAccent, s_.factory_active});
     for (const auto& v : s_.models) {
-        Card c{v.key, v.name, v.version + (v.author.empty() ? "" : " · " + v.author), "", v.cover, kDim, v.active};
+        Card c{v.key, v.name, v.version + (v.author.empty() ? "" : " · " + v.author), "", v.cover, kTextDim, v.active};
         const bool mine = s_.job.key == v.key;
         if (mine && s_.job.kind == Job::Kind::Download) { c.badge = s_.job.progress >= 0 ? "下载中 " + std::to_string(static_cast<int>(s_.job.progress * 100)) + "%" : "下载中"; c.color = kAccent; }
         else if (mine && s_.job.kind == Job::Kind::Switch) { c.badge = "切换中"; c.color = kAccent; }
-        else if (v.state == State::Update || v.stale) { c.badge = v.active ? "使用中 · 有更新" : "有更新"; c.color = kAccent; }
-        else if (v.active) { c.badge = "使用中"; c.color = kGreen; }
+        else if (v.state == State::Update || v.stale) { c.badge = v.active ? "使用中 · 有更新" : "有更新"; c.color = kGreen; }
+        else if (v.active) { c.badge = "使用中"; c.color = kAccent; }
         else if (!v.unfit.empty()) { c.badge = "不适配"; c.color = kAmber; }
         else if (v.state == State::Available) c.badge = "可下载";
         else c.badge = "已下载";
@@ -310,29 +321,30 @@ void Page::draw_models() {
         const RectF r{m + static_cast<float>(i % cols) * (cw + gap), top + static_cast<float>(i / cols) * (ch + gap) - scroll_, cw, ch};
         if (r.bottom() < clip.y || r.y > h_) continue;
         const bool down = pressed(Hit::Card, c.key);
-        canvas_.round_rect(r, 28 * s, down ? rgb(0x222633) : kTile);
-        const RectF pic{r.x, r.y, cw, ph};
-        if (!c.cover.empty()) draw_picture(canvas_, pictures_.get(c.cover, static_cast<int>(cw), static_cast<int>(ph)), pic, 28 * s, clip);
-        else canvas_.text(font_, "暂无预览", pic.cx(), pic.cy(), 26 * s, rgb(0x596070), false, Canvas::Align::Center);
-        if (c.active) canvas_.round_rect_stroke(r, 28 * s, 4 * s, kGreen);
-        const float tx = r.x + 28 * s;
-        float right = r.right() - 24 * s;
+        canvas_.round_rect(r, 28 * s, down ? kTilePressed : kTile);
+        if (c.active) chosen(canvas_, r, 28 * s, s);
+        const RectF pic{r.x + edge, r.y + edge, cw - 2 * edge, ph};
+        canvas_.round_rect(pic, 18 * s, kScene);
+        if (!c.cover.empty()) draw_picture(canvas_, pictures_.get(c.cover, static_cast<int>(pic.w), static_cast<int>(ph)), pic, 18 * s, clip);
+        else canvas_.text(font_, "暂无预览", pic.cx(), pic.cy(), 26 * s, kTextDim, false, Canvas::Align::Center);
+        const float tx = r.x + 28 * s, ty = pic.bottom();
+        float right = r.right() - 22 * s;
         if (!c.badge.empty()) {
             const float bw = font_.measure(c.badge, 22 * s, true) + 36 * s;
-            const RectF b{right - bw, r.y + ph + 28 * s, bw, 44 * s};
-            canvas_.round_rect(b, b.h / 2, c.color.alpha(0.17f));
-            canvas_.text(font_, c.badge, b.cx(), b.cy() + 8 * s, 22 * s, c.color, true, Canvas::Align::Center);
+            const RectF b{right - bw, ty + 30 * s, bw, 44 * s};
+            canvas_.round_rect(b, b.h / 2, c.active ? kText.alpha(0.16f) : c.color.alpha(0.20f));
+            canvas_.text(font_, c.badge, b.cx(), b.cy() + 8 * s, 22 * s, c.active ? kText : c.color, true, Canvas::Align::Center);
             right = b.x - 16 * s;
         }
-        canvas_.text(font_, font_.fit(c.name, 30 * s, right - tx, true), tx, r.y + ph + 42 * s, 30 * s, kText, true);
-        canvas_.text(font_, font_.fit(c.sub, 22 * s, right - tx), tx, r.y + ph + 76 * s, 22 * s, kDim);
+        canvas_.text(font_, font_.fit(c.name, 30 * s, right - tx, true), tx, ty + 46 * s, 30 * s, kText, true);
+        canvas_.text(font_, font_.fit(c.sub, 22 * s, right - tx), tx, ty + 80 * s, 22 * s, c.active ? kText.alpha(0.75f) : kTextDim);
         const float y0 = std::max(r.y, clip.y);
         box({r.x, y0, r.w, r.bottom() - y0}, Hit::Card, c.key);
     }
     canvas_.reset_clip();
     if (scroll_max_ > 0) {
         const float all = bottom - top, len = all * all / (all + scroll_max_);
-        canvas_.round_rect({w_ - 14 * s, top + (all - len) * scroll_ / scroll_max_, 6 * s, len}, 3 * s, rgb(0xFFFFFF, 0.25f));
+        canvas_.round_rect({w_ - 14 * s, top + (all - len) * scroll_ / scroll_max_, 6 * s, len}, 3 * s, kText.alpha(0.25f));
     }
     header("车辆模型", false);
 }
@@ -369,20 +381,21 @@ void Page::draw_preview() {
     const float s = k_;
     const ModelView* m = model(key_);
     const bool loading = m && !m->pictures && m->total > 0;
-    canvas_.round_rect(preview_, 28 * s, kTile);
-    picture_at_ = {preview_.x, preview_.y, preview_.w, preview_.h - 52 * s};
+    canvas_.round_rect(preview_, 28 * s, kScene);
+    canvas_.round_rect_stroke(preview_, 28 * s, 1.5f * s, kText.alpha(0.10f));
+    picture_at_ = {preview_.x, preview_.y + 3 * s, preview_.w, preview_.h - 55 * s}; // the outline stays free
     if (dialog_.act != Hit::None && big_) draw_picture(canvas_, *big_, picture_at_, 28 * s, preview_); // under the dialog
-    if (!big_) canvas_.text(font_, loading || waiting_ ? "正在加载预览图…" : "暂无预览", preview_.cx(), preview_.cy() + 10 * s, 30 * s, kDim, false, Canvas::Align::Center);
+    if (!big_) canvas_.text(font_, loading || waiting_ ? "正在加载预览图…" : "暂无预览", preview_.cx(), preview_.cy() + 10 * s, 30 * s, kTextDim, false, Canvas::Align::Center);
     const float y = preview_.bottom() - 26 * s;
     if (loading) {
         const std::string t = "正在加载预览图 " + std::to_string(m->have) + " / " + std::to_string(m->total);
         const float tw = font_.measure(t, 24 * s), bw = 240 * s, x = preview_.cx() - (tw + 20 * s + bw) / 2;
         canvas_.text(font_, t, x, y + 4 * s, 24 * s, kText);
         const RectF bar{x + tw + 20 * s, y - 9 * s, bw, 8 * s};
-        canvas_.round_rect(bar, 4 * s, kButton);
-        canvas_.round_rect({bar.x, bar.y, std::max(bar.h, bar.w * static_cast<float>(m->have) / static_cast<float>(m->total)), bar.h}, 4 * s, kAccent, kAccentTo);
+        canvas_.round_rect(bar, 4 * s, kRaised);
+        canvas_.round_rect({bar.x, bar.y, std::max(bar.h, bar.w * static_cast<float>(m->have) / static_cast<float>(m->total)), bar.h}, 4 * s, kAccentFrom, kAccentTo);
     } else if (shot_ < 0 && big_) {
-        canvas_.text(font_, "左右拖动，旋转查看", preview_.cx(), y + 4 * s, 23 * s, rgb(0x6C7383), false, Canvas::Align::Center);
+        canvas_.text(font_, "左右拖动，旋转查看", preview_.cx(), y + 4 * s, 23 * s, kTextDim, false, Canvas::Align::Center);
     }
 }
 
@@ -405,8 +418,9 @@ void Page::draw_detail() {
         if (x + cw > w_ - m) return;
         const RectF r{x, y, cw, 58 * s};
         const bool on = shot_ == id;
-        canvas_.round_rect(r, r.h / 2, on ? rgb(0xE9ECF4) : pressed(Hit::Shot, std::to_string(id)) ? kDown : kButton);
-        canvas_.text(font_, label, r.cx(), r.cy() + 9 * s, 25 * s, on ? rgb(0x14161D) : kText, false, Canvas::Align::Center);
+        canvas_.round_rect(r, r.h / 2, pressed(Hit::Shot, std::to_string(id)) ? kTilePressed : kTile);
+        if (on) chosen(canvas_, r, r.h / 2, s);
+        canvas_.text(font_, label, r.cx(), r.cy() + 9 * s, 25 * s, on ? kText : kTextDim, false, Canvas::Align::Center);
         box(r, Hit::Shot, std::to_string(id));
         x += cw + 14 * s;
     };
@@ -418,15 +432,15 @@ void Page::draw_detail() {
 
     std::string line = key_.empty() ? "" : v.version + (v.author.empty() ? "" : " · " + v.author) + " · " + v.source;
     if (v.state == State::Update) line += " · 新版 " + v.new_version;
-    if (!line.empty()) canvas_.text(font_, font_.fit(line, 24 * s, width - (active ? 130 * s : 0)), m, y, 24 * s, kDim);
+    if (!line.empty()) canvas_.text(font_, font_.fit(line, 24 * s, width - (active ? 130 * s : 0)), m, y, 24 * s, kTextDim);
     if (active) {
         const RectF b{w_ - m - 116 * s, y - 31 * s, 116 * s, 44 * s};
-        canvas_.round_rect(b, b.h / 2, kGreen.alpha(0.17f));
-        canvas_.text(font_, "使用中", b.cx(), b.cy() + 8 * s, 22 * s, kGreen, true, Canvas::Align::Center);
+        canvas_.round_rect(b, b.h / 2, kAccent.alpha(0.20f));
+        canvas_.text(font_, "使用中", b.cx(), b.cy() + 8 * s, 22 * s, kAccent, true, Canvas::Align::Center);
     }
     y += line.empty() ? 0 : 42 * s;
     if (!v.unfit.empty()) paragraph(v.unfit, m, y, width, 25 * s, kAmber, 2);
-    else paragraph(v.state == State::Update && !v.news.empty() ? "新版：" + v.news : v.text, m, y, width, 25 * s, rgb(0xC9CDD8), 2);
+    else paragraph(v.state == State::Update && !v.news.empty() ? "新版：" + v.news : v.text, m, y, width, 25 * s, kText.alpha(0.82f), 2);
 
     // What can be done with it.
     const float bh = 84 * s;
@@ -438,8 +452,8 @@ void Page::draw_detail() {
         const float bw = can ? width - 220 * s : width;
         canvas_.text(font_, j.text.empty() ? "请稍等" : j.text, m, y + 32 * s, 26 * s, kText);
         const RectF bar{m, y + 56 * s, bw, 10 * s};
-        canvas_.round_rect(bar, 5 * s, kButton);
-        if (j.progress >= 0) canvas_.round_rect({bar.x, bar.y, std::max(bar.h, bar.w * static_cast<float>(std::min(1.0, j.progress))), bar.h}, 5 * s, kAccent, kAccentTo);
+        canvas_.round_rect(bar, 5 * s, kRaised);
+        if (j.progress >= 0) canvas_.round_rect({bar.x, bar.y, std::max(bar.h, bar.w * static_cast<float>(std::min(1.0, j.progress))), bar.h}, 5 * s, kAccentFrom, kAccentTo);
         else canvas_.round_rect({bar.x + bar.w * 0.3f, bar.y, bar.w * 0.4f, bar.h}, 5 * s, kAccent.alpha(0.55f));
         if (can) button({w_ - m - 190 * s, y, 190 * s, bh}, "取消", Hit::Cancel, "", 0);
         return;
@@ -453,7 +467,7 @@ void Page::draw_detail() {
         if (v.state == State::Update) b.emplace_back("更新到 " + v.new_version, Hit::Download, v.active || v.stale ? 1 : 0, true);
         if (v.state != State::Available && (!v.active || v.stale)) b.emplace_back(v.stale ? "换上新版" : "使用", Hit::Use, 1, fits && !switching);
         if (v.active) b.emplace_back("换回原厂模型", Hit::Factory, 0, !switching);
-        else if (v.state != State::Available) b.emplace_back("删除", Hit::Remove, 2, !switching);
+        else if (v.state != State::Available) b.emplace_back("删除", Hit::Remove, 0, !switching);
     }
     float bx = m;
     const float bw = std::min(360 * s, (width - 20 * s * static_cast<float>(b.size() - 1)) / static_cast<float>(b.size()));
@@ -480,15 +494,13 @@ void Page::draw_sources() {
         if (r.bottom() < clip.y || r.y > clip.bottom()) continue;
         canvas_.round_rect(r, 26 * s, kTile);
         const RectF sw{r.right() - 30 * s - 96 * s, r.cy() - 27 * s, 96 * s, 54 * s};
-        if (v.enabled) canvas_.round_rect(sw, sw.h / 2, kAccent, kAccentTo);
-        else canvas_.round_rect(sw, sw.h / 2, rgb(0x444959));
-        canvas_.circle(v.enabled ? sw.right() - sw.h / 2 : sw.x + sw.h / 2, sw.cy(), 21 * s, rgb(0xFFFFFF));
+        toggle(canvas_, sw, v.enabled);
         visible({sw.x - 20 * s, r.y, r.right() - sw.x + 20 * s, r.h}, Hit::Toggle, v.id);
         float right = sw.x - 28 * s;
         if (!v.builtin) {
             const RectF d{right - 100 * s, r.cy() - 32 * s, 100 * s, 64 * s};
-            canvas_.round_rect(d, 18 * s, pressed(Hit::RemoveSource, v.id) ? kDown : kButton);
-            canvas_.text(font_, "删除", d.cx(), d.cy() + 9 * s, 25 * s, kRed, false, Canvas::Align::Center);
+            canvas_.round_rect(d, d.h / 2, pressed(Hit::RemoveSource, v.id) ? kRaisedPressed : kRaised);
+            canvas_.text(font_, "删除", d.cx(), d.cy() + 9 * s, 25 * s, kText, false, Canvas::Align::Center);
             visible(d, Hit::RemoveSource, v.id);
             right = d.x - 24 * s;
         }
@@ -499,11 +511,11 @@ void Page::draw_sources() {
         canvas_.text(font_, title, tx, r.y + 52 * s, 29 * s, kText, true);
         if (v.builtin) {
             const RectF t{tx + font_.measure(title, 29 * s, true) + 16 * s, r.y + 26 * s, 68 * s, 36 * s};
-            canvas_.round_rect(t, 10 * s, kButton);
-            canvas_.text(font_, "内置", t.cx(), t.cy() + 7 * s, 20 * s, kDim, false, Canvas::Align::Center);
+            canvas_.round_rect(t, t.h / 2, kRaised);
+            canvas_.text(font_, "内置", t.cx(), t.cy() + 7 * s, 20 * s, kTextDim, false, Canvas::Align::Center);
         }
         const bool gitlab = v.link.find("github.com/") == std::string::npos;
-        canvas_.text(font_, font_.fit(std::string(gitlab ? "GitLab" : "GitHub") + " · " + v.status, 23 * s, right - tx), tx, r.y + 92 * s, 23 * s, v.trouble ? kAmber : kDim);
+        canvas_.text(font_, font_.fit(std::string(gitlab ? "GitLab" : "GitHub") + " · " + v.status, 23 * s, right - tx), tx, r.y + 92 * s, 23 * s, v.trouble ? kAmber : kTextDim);
     }
     canvas_.reset_clip();
     const bool busy = s_.job.kind == Job::Kind::Check;
@@ -518,23 +530,24 @@ void Page::draw_add() {
     header("添加仓库", true);
     float y = 128 * s;
     const RectF field{left, y, width, 92 * s};
-    canvas_.round_rect(field, 22 * s, rgb(0x151821));
-    canvas_.round_rect_stroke(field, 22 * s, 3 * s, error_.empty() ? rgb(0x3A4156) : kAmber);
+    canvas_.round_rect(field, 22 * s, kTileInset);
+    canvas_.round_rect_stroke(field, 22 * s, 2.5f * s, error_.empty() ? kAccent : kAmber);
     std::string shown = text_; // its end is what matters
     while (!shown.empty() && font_.measure(shown, 32 * s) > width - 64 * s) shown.erase(0, 1);
     canvas_.text(font_, shown, field.x + 28 * s, field.cy() + 11 * s, 32 * s, kText);
     const float cx = field.x + 32 * s + font_.measure(shown, 32 * s);
     canvas_.line(cx, field.cy() - 20 * s, cx, field.cy() + 20 * s, 3 * s, kAccent);
     y = field.bottom() + 42 * s;
-    canvas_.text(font_, font_.fit(error_.empty() ? "公开的 GitHub 或 GitLab 仓库，末尾可以加 @分支 或 @标签" : error_, 24 * s, width), left + 6 * s, y, 24 * s, error_.empty() ? kDim : kAmber);
+    canvas_.text(font_, font_.fit(error_.empty() ? "公开的 GitHub 或 GitLab 仓库，末尾可以加 @分支 或 @标签" : error_, 24 * s, width), left + 6 * s, y, 24 * s, error_.empty() ? kTextDim : kAmber);
     y += 30 * s;
     const struct { const char* label; const char* text; } starts[] = {{"github.com", "https://github.com/"}, {"gitlab.com", "https://gitlab.com/"}, {"自建 GitLab", "gitlab+https://"}};
     float x = left;
     for (const auto& p : starts) {
         const RectF r{x, y, 220 * s, 62 * s};
         const bool on = text_.rfind(p.text, 0) == 0;
-        canvas_.round_rect(r, r.h / 2, on ? rgb(0x363C4E) : pressed(Hit::Prefix, p.text) ? kDown : kButton);
-        canvas_.text(font_, p.label, r.cx(), r.cy() + 9 * s, 25 * s, on ? kText : kDim, false, Canvas::Align::Center);
+        canvas_.round_rect(r, r.h / 2, pressed(Hit::Prefix, p.text) ? kTilePressed : kTile);
+        if (on) chosen(canvas_, r, r.h / 2, s);
+        canvas_.text(font_, p.label, r.cx(), r.cy() + 9 * s, 25 * s, on ? kText : kTextDim, false, Canvas::Align::Center);
         box(r, Hit::Prefix, p.text);
         x += r.w + 16 * s;
     }
@@ -550,8 +563,9 @@ void Page::draw_add() {
             const Hit id = *c == 1 ? Hit::Shift : *c == 2 ? Hit::Erase : Hit::Key;
             const std::string arg = id == Hit::Key ? std::string(1, ch) : "";
             const bool lit = pressed(id, arg);
-            canvas_.round_rect(k, 16 * s, lit ? rgb(0x4A5168) : id == Hit::Shift && shift_ ? rgb(0xE9ECF4) : id == Hit::Key ? kButton : rgb(0x1D2029));
-            const Color ink = id == Hit::Shift && shift_ ? rgb(0x14161D) : kText;
+            canvas_.round_rect(k, 16 * s, lit ? kRaisedPressed : id == Hit::Key ? kTile : kTileInset);
+            if (id == Hit::Shift && shift_) chosen(canvas_, k, 16 * s, s);
+            const Color ink = kText;
             if (id == Hit::Key) {
                 canvas_.text(font_, arg, k.cx(), k.cy() + 12 * s, 34 * s, ink, false, Canvas::Align::Center);
             } else if (id == Hit::Shift) {
@@ -577,7 +591,7 @@ void Page::draw_toast() {
     const float tw = font_.measure(t, size) + 110 * s;
     const RectF r{(w_ - tw) / 2, (screen_ == Screen::Detail ? 22 : 132) * s, tw, 76 * s};
     const Color c = s_.message_bad ? kAmber : kGreen;
-    canvas_.round_rect(r, r.h / 2, rgb(0x2B3040));
+    canvas_.round_rect(r, r.h / 2, kRaised);
     canvas_.round_rect_stroke(r, r.h / 2, 2 * s, c.alpha(0.6f));
     canvas_.circle(r.x + 38 * s, r.cy(), 9 * s, c);
     canvas_.text(font_, t, r.x + 64 * s, r.cy() + 9 * s, size, kText);
@@ -589,10 +603,11 @@ void Page::draw_dialog() {
     canvas_.round_rect({-4, -4, w_ + 8.0f, h_ + 8.0f}, 0, rgb(0x000000, 0.62f));
     box({0, 0, static_cast<float>(w_), static_cast<float>(h_)}, Hit::Blocked);
     const RectF r{(w_ - dw) / 2, (h_ - dh) / 2, dw, dh};
-    canvas_.round_rect(r, 34 * s, rgb(0x1E222D));
+    canvas_.round_rect(r, 34 * s, kPanel);
+    canvas_.round_rect_stroke(r, 34 * s, 1.5f * s, kLine);
     const float x = r.x + 44 * s, width = dw - 88 * s;
     canvas_.text(font_, font_.fit(dialog_.title, 36 * s, width, true), x, r.y + 76 * s, 36 * s, kText, true);
-    paragraph(dialog_.text, x, r.y + 134 * s, width, 27 * s, rgb(0xC9CDD8), 4);
+    paragraph(dialog_.text, x, r.y + 134 * s, width, 27 * s, kText.alpha(0.82f), 4);
     const float bw = (width - 20 * s) / 2, y = r.bottom() - 40 * s - 84 * s;
     button({x, y, bw, 84 * s}, "取消", Hit::DialogNo, "", 0);
     button({x + bw + 20 * s, y, bw, 84 * s}, dialog_.ok, Hit::DialogOk, "", dialog_.danger ? 2 : 1);
