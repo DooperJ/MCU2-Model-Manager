@@ -357,6 +357,7 @@ void Page::draw_preview() {
     }
     // Not kept: turning goes through all of them, and one takes only a few ms.
     draw_picture(canvas_, load_jpeg(path, static_cast<int>(preview_.w), static_cast<int>(preview_.h)), preview_, 28 * s, preview_);
+    if (m && !m->pictures) canvas_.text(font_, "正在加载预览图…", preview_.right() - 28 * s, preview_.bottom() - 22 * s, 22 * s, kDim, false, Canvas::Align::Right);
     if (shot_ < 0 && spin.size() > 1) {
         const float bw = 230 * s, y = preview_.bottom() - 30 * s;
         canvas_.round_rect({preview_.cx() - bw / 2, y, bw, 6 * s}, 3 * s, rgb(0xFFFFFF, 0.12f));

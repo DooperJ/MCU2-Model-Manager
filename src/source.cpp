@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <sstream>
 #include <unistd.h>
 
 namespace models {
@@ -232,13 +233,15 @@ Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>
         // Plain arguments: the car's curl is built without -K and its settings file.
         std::vector<std::string> args = curl_;
         args.push_back("-q"); // no settings from elsewhere; has to be the first
+        if (todo.size() > 1) args.insert(args.end(), {"--parallel", "--parallel-max", "8"});
+        size_t number = 0;
         for (const Item* i : todo) {
             ::unlink(i->to.c_str());
             if (i != todo.front()) args.push_back("--next");
             args.insert(args.end(), {"--silent", "--show-error", "--location", "--fail", "--globoff", "--retry", "2", "--retry-delay", "1",
                                      "--connect-timeout", "12", "--speed-limit", "300", "--speed-time", "20", "--user-agent", "apviz-models",
                                      "--proto", "=https", "--proto-redir", "=https", "--max-filesize", std::to_string(i->max),
-                                     "--write-out", "%{http_code}\\n", "--url", i->urls[round % i->urls.size()], "--output", i->to});
+                                     "--write-out", std::to_string(number++) + " %{http_code}\\n", "--url", i->urls[round % i->urls.size()], "--output", i->to});
         }
         std::string codes;
         const int code = run(args, "", &codes, 15 * 60 * 1000, &cancel, [&] {
@@ -252,14 +255,16 @@ Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>
             LOGE(kTag, "curl cannot be used here: exit code %d", code);
             return Result::Broken;
         }
-        std::vector<std::string> http;
-        for (size_t p = 0, e; (e = codes.find('\n', p)) != std::string::npos; p = e + 1) http.push_back(codes.substr(p, e - p));
+        std::vector<std::string> http(todo.size(), "000"); // they end in any order
+        std::istringstream lines(codes);
+        std::string c;
+        for (size_t k; lines >> k >> c;) if (k < http.size()) http[k] = c;
         std::vector<const Item*> left;
         last = Result::Ok;
         for (size_t k = 0; k < todo.size(); ++k) {
-            const std::string c = k < http.size() ? http[k] : "000";
+            c = http[k];
             const int64_t n = file_size(todo[k]->to);
-            if (c == "200" && n >= 0 && n <= todo[k]->max && (todo[k]->size < 0 || n == todo[k]->size) && (code == 0 || k + 1 < todo.size())) continue;
+            if (c == "200" && n >= 0 && n <= todo[k]->max && (todo[k]->size < 0 ? code == 0 || todo.size() > 1 : n == todo[k]->size)) continue;
             left.push_back(todo[k]);
             last = c == "000" ? Result::Offline : c == "404" || c == "401" || c == "403" ? Result::NotFound : Result::Failed;
             LOGW(kTag, "HTTP %s, curl %d: %s", c.c_str(), code, todo[k]->urls[round % todo[k]->urls.size()].c_str());

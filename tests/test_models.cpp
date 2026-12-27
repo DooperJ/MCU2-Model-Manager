@@ -157,9 +157,9 @@ struct World {
         script(t.dir + "/lv", "cat " + car + "/gear\n");
         write_file(car + "/gear", "P\n");
         // curl: each address is a file in web/, / written as %
-        script(t.dir + "/curl", "[ \"$1\" = -q ] || exit 2\nfor a; do case \"$a\" in -K) exit 2;; --url|--output) k=${a#--};; *) [ -z \"$k\" ] || echo \"$k = $a\"; k=;; esac; done > " + t.dir + "/cfg.$$\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do echo 000; n=$((n-1)); done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
+        script(t.dir + "/curl", "[ \"$1\" = -q ] || exit 2\nfor a; do case \"$a\" in -K) exit 2;; --url|--output) k=${a#--};; *) [ -z \"$k\" ] || echo \"$k = $a\"; k=;; esac; done > " + t.dir + "/cfg.$$\nI=0\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do n=$((n-1)); echo $n 000; done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
                "R=0\nwhile read -r k e v; do case $k in url) u=$(echo \"$v\" | tr -d '\"' | sed 's#^https://##; s#/#%#g');; output) o=$(echo \"$v\" | tr -d '\"')\n"
-               "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo 200; R=0; else echo 404; R=22; fi;; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
+               "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo $I 200; R=0; else echo $I 404; R=22; fi; I=$((I+1));; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
         cfg.home = t.dir + "/home";
         cfg.builtin = "https://github.com/me/cars";
         cfg.curl = {t.dir + "/curl"};
@@ -227,7 +227,7 @@ void test_manager() {
         m.check(false);
         CHECK(settled(m));
         Snapshot s = m.snapshot();
-        CHECK(s.models.size() == 1 && s.models[0].key == key && s.models[0].state == State::Available && s.models[0].unfit.empty() && s.models[0].spin.size() == 1 && !s.models[0].pictures);
+        CHECK(s.models.size() == 1 && s.models[0].key == key && s.models[0].state == State::Available && s.models[0].unfit.empty() && s.models[0].spin.size() == 2 && s.models[0].spin[0] == s.models[0].spin[1] && !s.models[0].pictures);
         const int asked = w.count(w.web + "/asked");
         m.check(false); // not again so soon
         CHECK(settled(m) && w.count(w.web + "/asked") == asked);
@@ -284,11 +284,13 @@ void test_manager() {
         Manager m(w.cfg);
         m.start();
         m.check(true);
+        CHECK(settled(m));
         m.download(key);
         m.use(key);
         CHECK(settled(m) && w.scene() == "own" && m.snapshot().factory_active && m.snapshot().message_bad);
         w.publish("github.com/me/cars", 'd', {"1.3", "ok", "fine"});
         m.check(true);
+        CHECK(settled(m));
         m.download(key);
         write_file(w.car + "/dead", "");
         m.use(key);
@@ -388,6 +390,27 @@ void test_sources() {
     m.cancel();
     CHECK(settled(m) && carplay::now_ms() - t0 < 1500 && m.snapshot().models[1].state == State::Available && !m.snapshot().message_bad);
     ::unlink((w.web + "/slow").c_str());
+    // Loading pictures does not hold up a download, and what waits is shown at once.
+    {
+        World v;
+        v.publish("github.com/me/cars", '4', {});
+        Manager b(v.cfg);
+        b.start();
+        b.check(true);
+        CHECK(settled(b));
+        const std::string k = b.snapshot().models[0].key;
+        write_file(v.web + "/slow", "");
+        b.pictures(k);
+        while (b.snapshot().job.kind != Job::Kind::Pictures) ::usleep(1000);
+        ::usleep(300000);
+        const uint64_t t1 = carplay::now_ms();
+        b.download(k);
+        CHECK(b.snapshot().job.kind == Job::Kind::Download && b.snapshot().job.key == k);
+        ::unlink((v.web + "/slow").c_str());
+        while (find(b.snapshot(), k)->state != State::Downloaded && carplay::now_ms() - t1 < 4000) ::usleep(5000);
+        CHECK(find(b.snapshot(), k)->state == State::Downloaded);
+        CHECK(settled(b) && b.snapshot().models[0].pictures);
+    }
     m.enable_source(id, false);
     CHECK(settled(m) && !m.snapshot().sources[1].enabled && m.snapshot().models.size() == 2); // the downloaded one stays
     m.remove_source(id);

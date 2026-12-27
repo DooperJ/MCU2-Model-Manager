@@ -28,7 +28,7 @@ struct ModelView {
     bool scripts = false;
     int64_t download = 0;      // about; 0 = not known
     std::string cover;         // picture, "" while there is none
-    std::vector<std::string> spin;
+    std::vector<std::string> spin; // one per angle; the nearest there is while they are being loaded
     std::vector<std::pair<std::string, std::string>> shots; // title, picture
     bool pictures = false;     // all of them are here
 };
@@ -86,6 +86,7 @@ private:
 
     void work();
     void push(Order o);
+    Job shown_job() const; // what runs, or what the user waits for
     void do_start();
     void do_check(const std::string& only);
     void do_download(const std::string& key);

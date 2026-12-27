@@ -37,6 +37,7 @@ int main(int argc, char** argv) {
         if (a == "check") m.check(true);
         else if (a == "add") { if (!m.add_source(v, e)) std::printf("add: %s\n", e.c_str()); ++i; }
         else if (a == "download") { m.download(key()); ++i; }
+        else if (a == "pictures") { m.pictures(key()); ++i; }
         else if (a == "use") { m.use(key()); ++i; }
         else if (a == "factory") m.use_factory();
         wait();

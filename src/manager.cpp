@@ -76,8 +76,22 @@ void Manager::push(Order o) {
     std::lock_guard<std::mutex> lk(mu_);
     const auto same = [&](const Order& x) { return x.kind == o.kind && x.key == o.key && x.flag == o.flag; };
     if (std::any_of(orders_.begin(), orders_.end(), same)) return;
-    orders_.push_back(std::move(o));
+    // What the user waits for goes before checks and pictures, and does not wait for pictures.
+    const auto urgent = [](Job::Kind k) { return k == Job::Kind::Download || k == Job::Kind::Switch || k == Job::Kind::Factory; };
+    auto at = orders_.end();
+    if (urgent(o.kind)) {
+        at = std::find_if(orders_.begin(), orders_.end(), [&](const Order& x) { return x.kind == Job::Kind::Check || x.kind == Job::Kind::Pictures; });
+        if (job_.kind == Job::Kind::Pictures) cancel_ = true;
+    }
+    orders_.insert(at, std::move(o));
+    touch();
     wake_.notify_all();
+}
+Job Manager::shown_job() const {
+    if (job_.kind == Job::Kind::None || job_.kind == Job::Kind::Check || job_.kind == Job::Kind::Pictures) {
+        for (const auto& o : orders_) if (o.kind == Job::Kind::Download || o.kind == Job::Kind::Switch || o.kind == Job::Kind::Factory) return {o.kind, o.key, "马上开始…", -1};
+    }
+    return job_;
 }
 void Manager::check(bool even_if_recent) {
     {
@@ -265,10 +279,14 @@ void Manager::touch() {
         v.download = m.download;
         v.unfit = unfit(m);
         const std::string d = picture_dir(m);
-        v.pictures = true;
-        for (const auto& f : m.spin) {
-            if (good_picture(d, f)) v.spin.push_back(d + "/" + picture_name(f));
-            else v.pictures = false;
+        const int n = static_cast<int>(m.spin.size());
+        std::vector<int> there;
+        for (int i = 0; i < n; ++i) if (good_picture(d, m.spin[static_cast<size_t>(i)])) there.push_back(i);
+        v.pictures = static_cast<int>(there.size()) == n;
+        for (int i = 0; i < n && !there.empty(); ++i) {
+            const auto far = [&](int k) { const int x = std::abs(k - i); return std::min(x, n - x); };
+            const int k = *std::min_element(there.begin(), there.end(), [&](int a, int b) { return far(a) < far(b); });
+            v.spin.push_back(d + "/" + picture_name(m.spin[static_cast<size_t>(k)]));
         }
         for (const auto& x : m.shots) {
             if (good_picture(d, x.file)) v.shots.emplace_back(x.title, d + "/" + picture_name(x.file));
@@ -316,7 +334,7 @@ void Manager::touch() {
             s.models.push_back(v);
         }
     }
-    s.job = job_;
+    s.job = shown_job();
     s.message = message_;
     s.message_bad = message_bad_;
     s.message_id = message_id_;
@@ -332,7 +350,7 @@ void Manager::step(const std::string& text, double progress) {
     if (job_.text == text && std::abs(job_.progress - progress) < 0.01) return;
     job_.text = text;
     job_.progress = progress;
-    shown_.job = job_; // the rest did not change
+    shown_.job = shown_job(); // the rest did not change
     shown_.version = ++version_;
 }
 
@@ -366,7 +384,10 @@ void Manager::work() {
             case Job::Kind::None: do_start(); break;
             case Job::Kind::Check: do_check(o.key); if (o.key.empty()) clean_up(); break;
             case Job::Kind::Download: do_download(o.key); break;
-            case Job::Kind::Pictures: do_pictures(o.key); break;
+            case Job::Kind::Pictures:
+                do_pictures(o.key);
+                if (cancel_ && !stop_) push(o); // something more important came; go on later
+                break;
             case Job::Kind::Switch: do_switch(o.key); break;
             case Job::Kind::Factory: if (confirm_parked()) do_factory("", false); break;
         }
@@ -499,7 +520,8 @@ void Manager::do_check(const std::string& only) {
 bool Manager::get_pictures(const Repo& r, const std::string& commit, const Model& m, bool all) {
     const std::string d = picture_dir(m);
     std::vector<const ModelFile*> want;
-    for (const auto& f : m.spin) want.push_back(&f);
+    // From coarse to fine: it can be turned soon.
+    for (const size_t step : {6, 3, 1}) for (size_t i = 0; i < m.spin.size(); i += step) if (std::find(want.begin(), want.end(), &m.spin[i]) == want.end()) want.push_back(&m.spin[i]);
     for (const auto& s : m.shots) want.push_back(&s.file);
     if (!all && want.size() > 1) want.resize(1);
     want.erase(std::remove_if(want.begin(), want.end(), [&](const ModelFile* f) { return good_picture(d, *f); }), want.end());
@@ -508,13 +530,25 @@ bool Manager::get_pictures(const Repo& r, const std::string& commit, const Model
     std::vector<Fetch::Item> items;
     std::set<std::string> names;
     for (const auto* f : want) if (names.insert(picture_name(*f)).second) items.push_back({r.file_urls(commit, f->path), d + "/" + picture_name(*f) + ".part", f->size, f->size});
-    const Fetch::Result got = Fetch(cfg_.curl).get(items, cancel_);
-    bool good = got == Fetch::Result::Ok;
+    // Each one is shown as soon as it is complete.
+    std::set<const ModelFile*> looked;
+    const auto take = [&](int64_t) {
+        bool more = false;
+        for (const auto* f : want) {
+            const std::string p = d + "/" + picture_name(*f), part = p + ".part";
+            if (looked.count(f) || file_size(part) != f->size) continue;
+            looked.insert(f);
+            if (sha256_file(part) == f->sha256 && (exists(p) || ::link(part.c_str(), p.c_str()) == 0)) more = true;
+        }
+        if (!more) return;
+        std::lock_guard<std::mutex> lk(mu_);
+        touch();
+    };
+    bool good = Fetch(cfg_.curl).get(items, cancel_, take) == Fetch::Result::Ok;
+    take(0);
     for (const auto* f : want) {
-        const std::string p = d + "/" + picture_name(*f);
-        if (file_size(p + ".part") == f->size && sha256_file(p + ".part") == f->sha256) ::rename((p + ".part").c_str(), p.c_str());
-        else good = good && exists(p);
-        ::unlink((p + ".part").c_str());
+        good = good && good_picture(d, *f);
+        ::unlink((d + "/" + picture_name(*f) + ".part").c_str());
     }
     std::lock_guard<std::mutex> lk(mu_);
     touch();
@@ -545,6 +579,7 @@ void Manager::do_pictures(const std::string& key) {
 }
 
 void Manager::do_download(const std::string& key) {
+    int64_t all = 0;
     Model m;
     Repo r;
     std::string commit;
@@ -556,6 +591,7 @@ void Manager::do_download(const std::string& key) {
         m = *o;
         r = s->repo;
         commit = s->commit;
+        for (const auto& x : s->models) all += x.download; // the archive has all of them
     }
     const std::string part = dir("tmp/archive.zip"), fresh = dir("tmp/model"), home = dir("models/") + folder(key);
     const auto fail = [&](const std::string& why) {
@@ -565,7 +601,7 @@ void Manager::do_download(const std::string& key) {
     };
     if (free_space(cfg_.home) < m.size * 2 + kSpare) return fail("车机空间不足");
     step("正在下载");
-    const Fetch::Result got = Fetch(cfg_.curl).get({{r.archive_urls(commit), part, 300 << 20}}, cancel_, [&](int64_t n) { step("已下载 " + megabytes(n)); });
+    const Fetch::Result got = Fetch(cfg_.curl).get({{r.archive_urls(commit), part, 300 << 20}}, cancel_, [&](int64_t n) { step("已下载 " + megabytes(n), all > 0 ? std::min(0.97, static_cast<double>(n) / static_cast<double>(all)) : -1); });
     if (got == Fetch::Result::Cancelled) {
         ::unlink(part.c_str());
         if (!stop_) say("已取消下载");
