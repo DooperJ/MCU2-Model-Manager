@@ -330,6 +330,8 @@ void Manager::touch() {
             ModelView v;
             v.key = key;
             fill(v, m);
+            v.download = 0; // it comes with all the others of its repository
+            for (const auto& x : src.models) v.download += x.download;
             v.source = x.title;
             s.models.push_back(v);
         }
@@ -601,7 +603,7 @@ void Manager::do_download(const std::string& key) {
     };
     if (free_space(cfg_.home) < m.size * 2 + kSpare) return fail("车机空间不足");
     step("正在下载");
-    const Fetch::Result got = Fetch(cfg_.curl).get({{r.archive_urls(commit), part, 300 << 20}}, cancel_, [&](int64_t n) { step("已下载 " + megabytes(n), all > 0 ? std::min(0.97, static_cast<double>(n) / static_cast<double>(all)) : -1); });
+    const Fetch::Result got = Fetch(cfg_.curl).get({{r.archive_urls(commit), part, 300 << 20}}, cancel_, [&](int64_t n) { step("正在下载　" + megabytes(all > 0 ? std::min(n, all) : n) + (all > 0 ? " / " + megabytes(all) : ""), all > 0 ? std::min(0.97, static_cast<double>(n) / static_cast<double>(all)) : -1); });
     if (got == Fetch::Result::Cancelled) {
         ::unlink(part.c_str());
         if (!stop_) say("已取消下载");

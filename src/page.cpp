@@ -294,7 +294,7 @@ void Page::draw_models() {
     for (const auto& v : s_.models) {
         Card c{v.key, v.name, v.version + (v.author.empty() ? "" : " · " + v.author), "", v.cover, kDim, v.active};
         const bool mine = s_.job.key == v.key;
-        if (mine && s_.job.kind == Job::Kind::Download) { c.badge = "下载中"; c.color = kAccent; }
+        if (mine && s_.job.kind == Job::Kind::Download) { c.badge = s_.job.progress >= 0 ? "下载中 " + std::to_string(static_cast<int>(s_.job.progress * 100)) + "%" : "下载中"; c.color = kAccent; }
         else if (mine && s_.job.kind == Job::Kind::Switch) { c.badge = "切换中"; c.color = kAccent; }
         else if (v.state == State::Update || v.stale) { c.badge = v.active ? "使用中 · 有更新" : "有更新"; c.color = kAccent; }
         else if (v.active) { c.badge = "使用中"; c.color = kGreen; }
