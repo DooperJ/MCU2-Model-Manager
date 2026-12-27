@@ -8,7 +8,7 @@
 README.md
 apviz.json                    # 清单，每个模型一项
 models/<id>/resources/        # 与原厂包不同的文件，路径与 ap_visualization.zip 内一致（含隐藏的 .import/）
-models/<id>/preview/          # spin_00…35.jpg 环绕图，shot_*.jpg 状态图，960×600
+models/<id>/preview/          # spin_00…71.jpg 环绕图（每 5° 一张），shot_*.jpg 状态图，960×600
 ```
 
 - `<id>`：小写字母和数字，发布后不再改，例如 `rb22`、`sf26`。应用靠它认出是同一个模型。
