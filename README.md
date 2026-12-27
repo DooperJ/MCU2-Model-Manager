@@ -24,19 +24,9 @@
 
 ## 模型仓库
 
-根目录放 `apviz.json`，写好名称、版本和适用范围，再运行 `tools/pack.py <仓库>` 填入文件清单。可参考 RB22 仓库的 `apviz-models` 分支。
+目录、清单和导入步骤见 [模型仓库规范](docs/model-repo.md)。`tools/import_model.py` 从成品包生成差异文件、预览图和清单。
 
-```json
-{"format": 1, "models": [{
-  "id": "rb22", "name": "F1 RB22", "version": "1.1", "author": "…", "description": "…", "changes": "…",
-  "requires": {"cars": ["MODEL_3"], "wheels": ["PINWHEEL_18"], "base_sha256": ["原厂包的 SHA-256"]},
-  "root": "resources", "pictures": "preview", "shot_titles": {"shot_flaps": "前后翼"}
-}]}
-```
-
-- 预览图：`tools/render_preview.sh <完整包.zip> <输出目录>`，用车机的 Godot 渲染 36 张环绕图和 6 张状态图。
 - 一个仓库可以放多个模型，但下载任何一个都会取整个仓库，图片和文件不宜过多。
-- 发布新版：改 `version` 和 `changes`，重新运行 `pack.py`，提交并推送。
 
 链接写法：`https://github.com/用户/仓库`、`https://gitlab.com/组/仓库`、`gitlab+https://自建地址/组/仓库`，末尾可加 `@分支或标签`。
 
