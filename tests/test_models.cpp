@@ -1,0 +1,546 @@
+// Offline: curl, mount, umount, sv and lv are scripts in a temporary folder.
+#include "manager.h"
+#include "page.h"
+#include "zip.h"
+
+#include "common/log.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <zlib.h>
+
+using namespace models;
+using State = ModelView::State;
+
+#define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "[FAIL] line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
+
+namespace {
+struct Temp {
+    std::string dir;
+    Temp() { char d[] = "/tmp/apviz_models_XXXXXX"; CHECK(::mkdtemp(d)); dir = d; }
+    ~Temp() { remove_tree(dir); }
+};
+void script(const std::string& path, const std::string& text) { CHECK(write_file(path, "#!/bin/sh\n" + text)); ::chmod(path.c_str(), 0700); }
+uint32_t crc(const std::string& s) { return static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(s.data()), static_cast<uInt>(s.size()))); }
+
+// A zip as other programs write them; every other member deflated.
+void make_zip(const std::string& path, const std::vector<std::pair<std::string, std::string>>& files) {
+    std::string out, dir;
+    const auto p = [](std::string& s, uint64_t v, int n) { while (n--) { s += static_cast<char>(v); v >>= 8; } };
+    int i = 0;
+    for (const auto& [name, data] : files) {
+        std::string body = data;
+        const bool deflated = i++ % 2;
+        if (deflated) {
+            z_stream z{};
+            CHECK(deflateInit2(&z, 6, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+            body.assign(deflateBound(&z, data.size()) + 16, 0);
+            z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));
+            z.avail_in = static_cast<uInt>(data.size());
+            z.next_out = reinterpret_cast<Bytef*>(&body[0]);
+            z.avail_out = static_cast<uInt>(body.size());
+            CHECK(deflate(&z, Z_FINISH) == Z_STREAM_END);
+            body.resize(z.total_out);
+            deflateEnd(&z);
+        }
+        const auto fields = [&](std::string& s) { p(s, 20, 2); p(s, 0, 2); p(s, deflated ? 8 : 0, 2); p(s, 0x5a21, 4); p(s, crc(data), 4); p(s, body.size(), 4); p(s, data.size(), 4); p(s, name.size(), 2); };
+        p(dir, 0x02014b50, 4); p(dir, 20, 2); fields(dir); p(dir, 9, 2); p(dir, 0, 10); p(dir, out.size(), 4); dir += name + std::string("UU\x05\0hello", 9);
+        p(out, 0x04034b50, 4); fields(out); p(out, 5, 2); out += name + "extra" + body;
+    }
+    const size_t at = out.size();
+    out += dir;
+    p(out, 0x06054b50, 4); p(out, 0, 4); p(out, files.size(), 2); p(out, files.size(), 2); p(out, dir.size(), 4); p(out, at, 4); p(out, 7, 2);
+    out += "comment"; // git hosts put the commit here
+    CHECK(write_file(path, out));
+}
+std::string text_of(const Zip& z, const std::string& name) {
+    std::string s;
+    const auto* e = z.find(name);
+    return e && z.unpack(*e, s) ? s : "<none>";
+}
+
+void test_parts() {
+    CHECK(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    CHECK(sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(sha256(std::string(1000000, 'a')) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    for (const char* good : {"Ego/3/Model_3.tscn", ".import/a.png-1.s3tc.stex"}) CHECK(safe_path(good));
+    for (const char* bad : {"", "/a", "a/", "a//b", "../a", "a/../b", "a/./b", "a b", "a\\b", "a\nb", "a\"b"}) CHECK(!safe_path(bad));
+
+    Json j;
+    CHECK(Json::parse(" {\"a\":[1,-2.5e1,true,null,\"\\u4f60\\ud83d\\ude97\\n\"],\"b\":{}} ", j));
+    CHECK(j["a"].items().size() == 5 && j["a"].items()[1].num() == -25 && j["a"].items()[4].str() == "你🚗\n" && j["x"]["y"].is(Json::Type::Null));
+    Json k;
+    CHECK(Json::parse(j.dump(), k) && k.dump() == j.dump());
+    for (const char* bad : {"", "{", "[1,]", "{\"a\"}", "\"a", "[1] x", "tru", "{\"a\":1,}", "[\"\\x\"]", "-"}) CHECK(!Json::parse(bad, j));
+    CHECK(!Json::parse(std::string(100000, '['), j));
+
+    Repo r;
+    std::string e;
+    const auto link = [&](const std::string& s) { r = {}; e.clear(); return Repo::parse(s, r, e) ? r.link() : "!" + e; };
+    CHECK(link("https://github.com/DooperJ/tesla-model3-f1-rb22") == "https://github.com/DooperJ/tesla-model3-f1-rb22" && r.host == Repo::Host::GitHub && r.title() == "DooperJ/tesla-model3-f1-rb22");
+    CHECK(link(" github.com/a/b.git/ ") == "https://github.com/a/b");
+    CHECK(link("https://github.com/a/b/tree/feature/x") == "https://github.com/a/b@feature/x");
+    CHECK(link("https://github.com/a/b@v1.2") == "https://github.com/a/b@v1.2" && r.ref == "v1.2");
+    CHECK(link("https://gitlab.com/g/sub/p/-/tree/dev") == "https://gitlab.com/g/sub/p@dev" && r.host == Repo::Host::GitLab);
+    CHECK(link("gitlab+https://git.example.com:8443/g/p@main") == "gitlab+https://git.example.com:8443/g/p@main" && link(r.link()) == r.link());
+    for (const char* bad : {"", "https://github.com/a", "https://github.com/a/b/c", "http://github.com/a/b", "git@github.com:a/b.git", "https://example.com/a/b",
+                            "https://github.com/a/b\"c", "https://github.com/a/..", "https://github.com/a/b@x\ny", "https://gitlab.com/a", "github+https://x.com/a/b"}) CHECK(link(bad)[0] == '!' && e.size() > 6);
+    const std::string c(40, 'a'), d(40, 'b'), t(40, 'c'), u(40, 'd');
+    const auto line = [](std::string s) { char n[5]; std::snprintf(n, 5, "%04zx", s.size() + 4); return n + s; };
+    std::string refs = line("# service=git-upload-pack\n") + "0000" + line(c + " HEAD" + std::string(1, '\0') + "symref=HEAD:refs/heads/main\n") + line(c + " refs/heads/main\n") +
+                       line(d + " refs/heads/dev\n") + line(t + " refs/tags/v1\n") + line(u + " refs/tags/v1^{}\n") + line(t + " refs/tags/v2\n") + "0000";
+    CHECK(find_commit(refs, "") == c && find_commit(refs, "dev") == d && find_commit(refs, "v1") == u && find_commit(refs, "v2") == t && find_commit(refs, "no").empty());
+    CHECK(find_commit("<html>", "").empty() && find_commit("", "").empty() && find_commit("ffff" + c, "").empty());
+
+    CHECK(parse_gear("P\n") == Gear::Park && parse_gear("VAPI_shiftState = \"D\"") == Gear::Other && parse_gear("GEAR_PARK") == Gear::Park && parse_gear("SNA") == Gear::Unknown && parse_gear("") == Gear::Unknown);
+    Vehicle v;
+    read_vehicle("x load_ego:MODEL_Y\nload_ego:MODEL_3\nset_wheel_type_by_gtw_name: PINWHEEL_18\n", v);
+    CHECK(v.car == "MODEL_3" && v.wheel == "PINWHEEL_18");
+    StartCheck a({"Ego/F1/F1_Body.mesh"});
+    a.add("drawn frames: 1\nfailed to find ego/model\nERROR: load_interactive: res://Ego/3/x\nLoading ego mo");
+    CHECK(!a.shown());
+    a.add("del:res://Ego/3/Model_3.tscn\ndrawn frames: 600, avg frame rate: 59\n");
+    CHECK(a.shown() && a.trouble().empty());
+    a.add("ERROR: Failed loading resource: res://Ego/F1/F1_Body.mesh.\n");
+    CHECK(!a.trouble().empty());
+
+    std::string out;
+    CHECK(run({"cat"}, std::string(300000, 'x'), &out, 5000) == 0 && out.size() == 300000);
+    CHECK(run({"sh", "-c", "exit 3"}, "", nullptr, 5000) == 3 && run({"/nowhere"}, "", nullptr, 5000) == 127 && run({"sleep", "9"}, "", nullptr, 200) == -1);
+}
+
+void test_zip() {
+    Temp t;
+    const std::string big(300000, 'q');
+    make_zip(t.dir + "/base", {{"project.binary", "p"}, {"Ego/3/Model_3.tscn", "old"}, {"Ego/3/b", big}, {"z", "zz"}});
+    make_zip(t.dir + "/over", {{"Ego/3/Model_3.tscn", "new"}, {"Ego/F1/new.mesh", big + "1"}});
+    const std::string sha = overlay_zip(t.dir + "/base", t.dir + "/over", t.dir + "/out");
+    CHECK(sha.size() == 64 && sha == sha256_file(t.dir + "/out") && overlay_zip(t.dir + "/base", t.dir + "/over", t.dir + "/out2") == sha);
+    Zip z;
+    CHECK(z.open(t.dir + "/out") && z.entries().size() == 5);
+    CHECK(text_of(z, "Ego/3/Model_3.tscn") == "new" && text_of(z, "Ego/F1/new.mesh") == big + "1" && text_of(z, "Ego/3/b") == big && text_of(z, "z") == "zz" && text_of(z, "no") == "<none>");
+    CHECK(std::system(("python3 -c \"import zipfile,sys; z=zipfile.ZipFile('" + t.dir + "/out'); sys.exit(z.testzip() is not None or len(z.namelist()) != 5)\"").c_str()) == 0);
+    std::string raw = read_file(t.dir + "/over");
+    for (const size_t cut : {size_t(10), raw.size() / 2, raw.size() - 30}) { write_file(t.dir + "/cut", raw.substr(0, cut)); Zip c; CHECK(!c.open(t.dir + "/cut")); }
+    raw[54] ^= 1; // in the first member
+    write_file(t.dir + "/bad", raw);
+    Zip b;
+    CHECK(b.open(t.dir + "/bad") && b.sha256(b.entries()[0]).empty() && !b.sha256(b.entries()[1]).empty());
+    make_zip(t.dir + "/twice", {{"a", "1"}, {"a", "2"}});
+    CHECK(!b.open(t.dir + "/twice"));
+}
+
+// A car and the internet.
+struct World {
+    Temp t;
+    ManagerConfig cfg;
+    std::string car, web;
+    World() {
+        car = t.dir + "/car";
+        web = t.dir + "/web";
+        for (const char* d : {"/car/assets", "/car/log", "/web"}) make_dirs(t.dir + d);
+        make_zip(car + "/assets/ap.zip", {{"project.binary", "p"}, {"Ego/3/Model_3.tscn", "own"}, {"Ego/3/b", "b"}});
+        write_file(car + "/log/current", "load_ego:MODEL_3\nset_wheel_type_by_gtw_name: PINWHEEL_18\n");
+        // "Mounted" is a hard link in the file's place; own.zip is what lies under it.
+        CHECK(::link((car + "/assets/ap.zip").c_str(), (car + "/own.zip").c_str()) == 0);
+        script(t.dir + "/mount", "echo \"$@\" >> " + car + "/mounts\n[ ! -e " + car + "/no-mount ] || exit 1\nif [ -d \"$2\" ]; then ln " + car + "/own.zip \"$3/ap.zip\"; else ln -f \"$2\" \"$3\"; fi\n");
+        script(t.dir + "/umount", "ln -f " + car + "/own.zip \"$2\"\n");
+        script(t.dir + "/sv", "echo x >> " + car + "/restarts\nL=" + car + "/log/current\n[ ! -e " + car + "/dead ] || exit 0\n"
+               "if grep -q BROKEN " + car + "/assets/ap.zip; then echo 'ERROR: Failed loading resource: res://Ego/F1/new.mesh' >> $L; fi\n"
+               "echo 'Loading ego model:res://Ego/3/Model_3.tscn' >> $L; echo 'drawn frames: 60 avg frame rate: 60' >> $L\n");
+        script(t.dir + "/lv", "cat " + car + "/gear\n");
+        write_file(car + "/gear", "P\n");
+        // curl: each address is a file in web/, / written as %
+        script(t.dir + "/curl", "cat > " + t.dir + "/cfg.$$\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do echo 000; n=$((n-1)); done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
+               "R=0\nwhile read -r k e v; do case $k in url) u=$(echo \"$v\" | tr -d '\"' | sed 's#^https://##; s#/#%#g');; output) o=$(echo \"$v\" | tr -d '\"')\n"
+               "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo 200; R=0; else echo 404; R=22; fi;; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
+        cfg.home = t.dir + "/home";
+        cfg.builtin = "https://github.com/me/cars";
+        cfg.curl = {t.dir + "/curl"};
+        cfg.car.package = car + "/assets/ap.zip";
+        cfg.car.factory_dir = t.dir + "/run/factory";
+        cfg.car.log_dir = car + "/log";
+        cfg.car.mount = {t.dir + "/mount"};
+        cfg.car.umount = {t.dir + "/umount"};
+        cfg.car.restart = {t.dir + "/sv"};
+        cfg.car.gear = {t.dir + "/lv"};
+        cfg.car.start_ms = 800;
+        cfg.car.settle_ms = 200;
+    }
+    std::string base() const { return sha256_file(car + "/own.zip"); }
+    static Json entry(const std::string& path, const std::string& data) { Json j = Json::object(); j.set("path", path).set("size", static_cast<int64_t>(data.size())).set("sha256", sha256(data)); return j; }
+    struct Offer { std::string version = "1.0", scene = "f1", mesh = "mesh", wheel = "PINWHEEL_18", base = "", path = "Ego/F1/new.mesh"; };
+    // Puts a commit of host/repo online.
+    void publish(const std::string& where, char commit, const Offer& o, bool gitlab = false) {
+        const std::string c(40, commit), pic = "jpeg " + o.scene;
+        Json files = Json::array(), m = Json::object(), req = Json::object(), all = Json::object(), list = Json::array(), prev = Json::object(), spin = Json::array(), w = Json::array(), b = Json::array();
+        files.push(entry("Ego/3/Model_3.tscn", o.scene));
+        files.push(entry(o.path, o.mesh));
+        spin.push(entry("preview/spin_00.jpg", pic));
+        spin.push(entry("preview/spin_01.jpg", pic + "2"));
+        w.push(o.wheel);
+        b.push(o.base.empty() ? base() : o.base);
+        req.set("wheels", w).set("base_sha256", b);
+        prev.set("spin", spin);
+        m.set("id", "f1").set("name", "F1").set("version", o.version).set("root", "res").set("requires", req).set("preview", prev).set("files", files);
+        list.push(m);
+        all.set("format", int64_t(1)).set("models", list);
+        std::string flat = where;
+        std::replace(flat.begin(), flat.end(), '/', '%');
+        const std::string raw = gitlab ? flat + "%-%raw%" + c + "%" : "raw.githubusercontent.com" + flat.substr(10) + "%" + c + "%";
+        write_file(web + "/" + flat + ".git%info%refs?service=git-upload-pack", "0032" + c + " HEAD\n0000");
+        write_file(web + "/" + raw + "apviz.json", all.dump());
+        write_file(web + "/" + raw + "preview%spin_00.jpg", pic);
+        write_file(web + "/" + raw + "preview%spin_01.jpg", pic + "2");
+        make_zip(web + "/" + (gitlab ? flat + "%-%archive%" + c + "%model.zip" : "codeload.github.com" + flat.substr(10) + "%zip%" + c),
+                 {{"cars-" + c + "/", ""}, {"cars-" + c + "/res/Ego/3/Model_3.tscn", o.scene}, {"cars-" + c + "/res/" + o.path, o.mesh}, {"cars-" + c + "/preview/spin_01.jpg", pic + "2"}});
+    }
+    int count(const std::string& f) const { const std::string s = read_file(f); return static_cast<int>(std::count(s.begin(), s.end(), '\n')); }
+    std::string scene() const { Zip z; return z.open(car + "/assets/ap.zip") ? text_of(z, "Ego/3/Model_3.tscn") : "<broken>"; }
+};
+bool settled(const Manager& m) {
+    for (const uint64_t end = carplay::now_ms() + 15000; carplay::now_ms() < end; ::usleep(5000)) if (m.idle()) return true;
+    return false;
+}
+const ModelView* find(const Snapshot& s, const std::string& key) {
+    for (const auto& m : s.models) if (m.key == key) return &m;
+    return nullptr;
+}
+
+void test_manager() {
+    World w;
+    Repo r;
+    std::string e;
+    CHECK(Repo::parse(w.cfg.builtin, r, e));
+    const std::string key = r.id() + "/f1";
+    w.publish("github.com/me/cars", 'a', {});
+    {
+        Manager m(w.cfg);
+        m.start();
+        CHECK(settled(m) && m.snapshot().models.empty() && m.snapshot().factory_active && m.snapshot().vehicle.wheel == "PINWHEEL_18");
+        m.check(false);
+        CHECK(settled(m));
+        Snapshot s = m.snapshot();
+        CHECK(s.models.size() == 1 && s.models[0].key == key && s.models[0].state == State::Available && s.models[0].unfit.empty() && s.models[0].spin.size() == 1 && !s.models[0].pictures);
+        const int asked = w.count(w.web + "/asked");
+        m.check(false); // not again so soon
+        CHECK(settled(m) && w.count(w.web + "/asked") == asked);
+        m.pictures(key);
+        CHECK(settled(m) && m.snapshot().models[0].pictures);
+        // Not while driving.
+        m.download(key);
+        CHECK(settled(m) && find(m.snapshot(), key)->state == State::Downloaded && w.scene() == "own" && w.count(w.car + "/restarts") == 0);
+        write_file(w.car + "/gear", "D\n");
+        m.use(key);
+        CHECK(settled(m) && m.snapshot().factory_active && m.snapshot().message_bad && w.count(w.car + "/restarts") == 0);
+        write_file(w.car + "/gear", "P\n");
+        m.use(key);
+        CHECK(settled(m));
+        s = m.snapshot();
+        CHECK(!s.factory_active && find(s, key)->active && !s.message_bad && w.scene() == "f1" && w.count(w.car + "/restarts") == 1);
+        CHECK(sha256_file(w.car + "/own.zip") == w.base()); // never written to
+        m.remove(key); // is in use
+        CHECK(find(m.snapshot(), key)->state == State::Downloaded);
+        // A new version is offered, taken, and used when the user says so.
+        w.publish("github.com/me/cars", 'b', {"1.1", "f1-new", "mesh2"});
+        m.check(true);
+        CHECK(settled(m) && find(m.snapshot(), key)->state == State::Update && find(m.snapshot(), key)->new_version == "1.1" && w.scene() == "f1");
+        m.download(key);
+        CHECK(settled(m) && find(m.snapshot(), key)->stale && find(m.snapshot(), key)->active && w.scene() == "f1");
+        m.use(key);
+        CHECK(settled(m) && !find(m.snapshot(), key)->stale && w.scene() == "f1-new");
+        CHECK(list_dir(w.cfg.home + "/packs").size() == 4); // two, with their sums
+    }
+    // The app is started again: nothing happens to the picture.
+    {
+        Manager m(w.cfg);
+        m.start();
+        CHECK(settled(m) && find(m.snapshot(), key)->active && w.count(w.car + "/restarts") == 2);
+    }
+    // The car is started again: its own is there, ours comes back, but not while driving.
+    CHECK(std::system((w.t.dir + "/umount -l " + w.car + "/assets/ap.zip").c_str()) == 0 && w.scene() == "own");
+    write_file(w.car + "/gear", "D\n");
+    {
+        Manager m(w.cfg);
+        m.start();
+        ::usleep(1500000);
+        CHECK(w.scene() == "own" && !m.idle());
+        write_file(w.car + "/gear", "P\n");
+        CHECK(settled(m) && w.scene() == "f1-new" && find(m.snapshot(), key)->active);
+        m.use_factory();
+        CHECK(settled(m) && w.scene() == "own" && m.snapshot().factory_active);
+        m.remove(key);
+        CHECK(find(m.snapshot(), key)->state == State::Available && list_dir(w.cfg.home + "/models").empty());
+    }
+    // One the renderer cannot load, one that never shows up, and a mount that fails: the car's own comes back.
+    w.publish("github.com/me/cars", 'c', {"1.2", "x", "BROKEN"});
+    {
+        Manager m(w.cfg);
+        m.start();
+        m.check(true);
+        m.download(key);
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "own" && m.snapshot().factory_active && m.snapshot().message_bad);
+        w.publish("github.com/me/cars", 'd', {"1.3", "ok", "fine"});
+        m.check(true);
+        m.download(key);
+        write_file(w.car + "/dead", "");
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "own" && m.snapshot().message_bad);
+        ::unlink((w.car + "/dead").c_str());
+        write_file(w.car + "/no-mount", "");
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "own" && m.snapshot().message_bad && m.snapshot().factory_active);
+        ::unlink((w.car + "/no-mount").c_str());
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "ok");
+    }
+    // It was killed in the middle of a switch: do not try that one again.
+    std::string state = read_file(w.cfg.home + "/state/state.json");
+    state.replace(state.find("\"pending\":\"\""), 12, "\"pending\":\"" + key + "\"");
+    write_file(w.cfg.home + "/state/state.json", state);
+    {
+        Manager m(w.cfg);
+        m.start();
+        CHECK(settled(m) && w.scene() == "own" && m.snapshot().factory_active);
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "ok");
+    }
+    // A new software version of the car: its package is another one, ours does not fit.
+    ::unlink((w.car + "/own.zip").c_str());
+    ::unlink((w.car + "/assets/ap.zip").c_str());
+    remove_tree(w.t.dir + "/run");
+    make_zip(w.car + "/assets/ap.zip", {{"project.binary", "p2"}, {"Ego/3/Model_3.tscn", "own2"}});
+    CHECK(::link((w.car + "/assets/ap.zip").c_str(), (w.car + "/own.zip").c_str()) == 0);
+    {
+        Manager m(w.cfg);
+        m.start();
+        CHECK(settled(m) && w.scene() == "own2" && m.snapshot().factory_active && !find(m.snapshot(), key)->unfit.empty() && m.snapshot().message_bad);
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "own2");
+    }
+}
+
+void test_sources() {
+    World w;
+    Manager m(w.cfg);
+    m.start();
+    m.check(true); // nothing is there
+    CHECK(settled(m) && m.snapshot().sources.size() == 1 && m.snapshot().sources[0].trouble && m.snapshot().sources[0].builtin);
+    std::string e;
+    CHECK(!m.add_source("https://github.com/me/cars", e) && !m.add_source("nonsense", e));
+    w.publish("gitlab.com/g/sub/p", 'e', {"2.0", "lab"}, true);
+    CHECK(m.add_source("https://gitlab.com/g/sub/p", e) && settled(m));
+    Snapshot s = m.snapshot();
+    CHECK(s.sources.size() == 2 && !s.sources[1].trouble && s.models.size() == 1);
+    const std::string key = s.models[0].key, id = s.sources[1].id;
+    m.download(key);
+    CHECK(settled(m) && m.snapshot().models[0].state == State::Downloaded);
+    // Offline: what was known stays.
+    write_file(w.web + "/offline", "");
+    m.check(true);
+    CHECK(settled(m) && m.snapshot().sources[1].trouble && m.snapshot().sources[1].count == 1);
+    ::unlink((w.web + "/offline").c_str());
+    // Files that are not as announced, or not for the car's model, are not taken.
+    w.publish("gitlab.com/g/sub/p", 'f', {"2.1", "lab2"}, true);
+    m.check(true);
+    CHECK(settled(m));
+    make_zip(w.web + "/gitlab.com%g%sub%p%-%archive%" + std::string(40, 'f') + "%model.zip", {{"x/res/Ego/3/Model_3.tscn", "evil"}, {"x/res/Ego/F1/new.mesh", "mesh"}});
+    m.download(key);
+    CHECK(settled(m) && m.snapshot().message_bad && m.snapshot().models[0].state == State::Update && m.snapshot().models[0].version == "2.0");
+    World::Offer bad;
+    bad.path = "project.binary";
+    w.publish("gitlab.com/g/sub/p", '1', bad, true);
+    m.check(true);
+    CHECK(settled(m) && m.snapshot().sources[1].trouble && m.snapshot().sources[1].count == 0);
+    World::Offer other;
+    other.wheel = "SPORT_19";
+    w.publish("github.com/me/cars", '2', other);
+    m.check(true);
+    CHECK(settled(m));
+    s = m.snapshot();
+    CHECK(s.models.size() == 2 && !s.models[1].unfit.empty());
+    // A download can be given up.
+    other.wheel = "PINWHEEL_18";
+    w.publish("github.com/me/cars", '3', other);
+    m.check(true);
+    CHECK(settled(m));
+    write_file(w.web + "/slow", "");
+    m.download(m.snapshot().models[1].key);
+    while (m.snapshot().job.kind != Job::Kind::Download || w.count(w.web + "/asked") == 0) ::usleep(1000);
+    ::usleep(200000);
+    const uint64_t t0 = carplay::now_ms();
+    m.cancel();
+    CHECK(settled(m) && carplay::now_ms() - t0 < 1500 && m.snapshot().models[1].state == State::Available && !m.snapshot().message_bad);
+    ::unlink((w.web + "/slow").c_str());
+    m.enable_source(id, false);
+    CHECK(settled(m) && !m.snapshot().sources[1].enabled && m.snapshot().models.size() == 2); // the downloaded one stays
+    m.remove_source(id);
+    m.remove_source(m.snapshot().sources[0].id); // the built-in one cannot go
+    CHECK(m.snapshot().sources.size() == 1);
+    // Added from outside.
+    write_file(w.cfg.home + "/state/sources.json", "{\"sources\":[{\"link\":\"https://gitlab.com/g/sub/p\"},{\"link\":\"bad\"}]}");
+    m.reload();
+    CHECK(settled(m) && m.snapshot().sources.size() == 2 && m.snapshot().sources[1].enabled);
+    m.stop();
+    Manager again(w.cfg);
+    CHECK(again.snapshot().sources.size() == 2);
+}
+
+void save(const std::string& dir, const std::string& name, const carplay::Canvas& c) {
+    if (dir.empty()) return;
+    std::ofstream o(dir + "/" + name + ".ppm", std::ios::binary);
+    o << "P6\n" << c.width() << " " << c.height() << "\n255\n";
+    for (int i = 0; i < c.width() * c.height(); ++i) o.write(reinterpret_cast<const char*>(c.data()) + i * 4, 3);
+}
+
+void test_page(const std::string& pics, const std::string& shots) {
+    std::vector<std::string> own, f1;
+    std::vector<std::pair<std::string, std::string>> own_shots, f1_shots;
+    const std::map<std::string, std::string> names = {{"lights", "大灯"}, {"brake", "刹车"}, {"turn", "转向"}, {"reverse", "倒车"}, {"doors", "车门"}, {"flaps", "前后翼"}};
+    const auto load = [&](const std::string& d, auto& spin, auto& sh) {
+        for (const auto& f : list_dir(d)) (void)(f.rfind("spin", 0) == 0 ? (spin.push_back(d + "/" + f), 0) : (sh.emplace_back(names.at(f.substr(5, f.size() - 9)), d + "/" + f), 0));
+    };
+    if (!pics.empty()) { load(pics + "/factory", own, own_shots); load(pics + "/rb22", f1, f1_shots); }
+    std::string last;
+    Page::Actions a;
+    a.opened = [] {};
+    a.check = [&] { last = "check"; };
+    a.factory = [&] { last = "factory"; };
+    a.cancel = [&] { last = "cancel"; };
+    a.dismiss = [&] { last = "dismiss"; };
+    a.download = [&](const std::string& k) { last = "download " + k; };
+    a.use = [&](const std::string& k) { last = "use " + k; };
+    a.remove = [&](const std::string& k) { last = "remove " + k; };
+    a.pictures = [&](const std::string& k) { last = "pictures " + k; };
+    a.remove_source = [&](const std::string& k) { last = "unsubscribe " + k; };
+    a.enable_source = [&](const std::string& k, bool on) { last = (on ? "on " : "off ") + k; };
+    a.add_source = [&](const std::string& l, std::string&) { last = "add " + l; return true; };
+    for (const auto& size : {std::pair{1180, 1040}, {1920, 1040}, {1180, 980}, {700, 600}}) {
+        Page p(a, own, own_shots);
+        CHECK(p.load_font(""));
+        const std::string at = std::to_string(size.first) + "x" + std::to_string(size.second) + "-";
+        Snapshot s;
+        s.version = 1;
+        const auto model = [&](const std::string& key, const std::string& name, State st) {
+            ModelView m;
+            m.key = key; m.name = name; m.version = "1.1"; m.author = "DooperJ"; m.state = st; m.download = 6500000; m.source = "DooperJ/tesla-model3-f1-rb22"; m.spin = f1; m.shots = f1_shots; m.pictures = true;
+            m.text = "1:1 比例的 2026 规则 F1 赛车。灯光、转向、刹车与实车同步，开门时车轮向外拔出，开前后备箱时前后翼会动作，充电时显示充电线。";
+            if (!f1.empty()) m.cover = f1[0];
+            return m;
+        };
+        s.models = {model("a/1", "F1 RB22", State::Downloaded), model("a/2", "另一辆名字特别特别特别长的赛车模型", State::Available), model("b/3", "旧轮毂的车", State::Available), model("b/4", "Racer", State::Update)};
+        s.models[0].active = true;
+        s.models[2].unfit = "不适用于当前的轮毂（PINWHEEL_18）";
+        s.models[3].new_version = "1.2";
+        s.models[3].news = "修复行车时影子错位。";
+        s.factory_active = false;
+        s.sources = {{"a", "https://github.com/DooperJ/tesla-model3-f1-rb22", "DooperJ/tesla-model3-f1-rb22", "2 个模型", true, true, false, 2},
+                     {"b", "https://gitlab.com/group/sub/cars", "group/sub/cars", "不是可用的模型仓库（没有 apviz.json）", false, true, true, 0},
+                     {"c", "https://github.com/x/y", "x/y @dev", "已停用", false, false, false, 0}};
+        const auto shot = [&](const char* name) {
+            p.draw(size.first, size.second, s);
+            CHECK(!p.draw(size.first, size.second, s)); // nothing new
+            for (const auto& b : p.boxes()) CHECK(b.rect.x >= 0 && b.rect.y >= 0 && b.rect.right() <= size.first + 1 && b.rect.bottom() <= size.second + 1 + (b.id == Page::Hit::Card ? 1000 : 0));
+            save(shots, at + name, p.canvas());
+        };
+        const auto tap = [&](Page::Hit id, const std::string& arg = "") {
+            p.draw(size.first, size.second, s);
+            for (const auto& b : p.boxes()) {
+                if (b.id != id || b.arg != arg) continue;
+                const float x = b.rect.cx(), y = std::min(b.rect.cy(), size.second - 5.0f);
+                p.touch(x, y, true);
+                p.touch(x + 1, y, true);
+                p.touch(x + 1, y, false);
+                p.draw(size.first, size.second, s);
+                return true;
+            }
+            return false;
+        };
+        using H = Page::Hit;
+        shot("models");
+        // Dragging scrolls and does not open anything.
+        const float cx = size.first / 2.0f;
+        p.touch(cx, 400, true);
+        for (int i = 1; i < 60; ++i) p.touch(cx, 400 - i * 30.0f, true);
+        ::usleep(100000);
+        p.touch(cx, -1000, false);
+        CHECK(p.screen() == Page::Screen::Models && !p.moving());
+        shot("models-end");
+        CHECK(tap(H::Card, "b/4") && p.screen() == Page::Screen::Detail);
+        shot("update");
+        CHECK(tap(H::Download, "b/4") && last == "download b/4" && tap(H::Use, "b/4") && last == "download b/4");
+        shot("ask");
+        CHECK(tap(H::DialogNo) && last == "download b/4" && tap(H::Use, "b/4") && tap(H::DialogOk) && last == "use b/4");
+        CHECK(tap(H::Remove, "b/4") && tap(H::DialogOk) && last == "remove b/4" && p.screen() == Page::Screen::Models);
+        CHECK(tap(H::Card, "a/1"));
+        shot("active");
+        if (!f1.empty()) { // a finger turns the car, and it goes on for a moment
+            const float y = size.second * 0.3f;
+            p.touch(cx, y, true);
+            for (int i = 1; i < 12; ++i) { ::usleep(4000); p.touch(cx + i * 14.0f, y, true); }
+            CHECK(p.draw(size.first, size.second, s));
+            for (int i = 12; i < 18; ++i) { ::usleep(4000); p.touch(cx + i * 14.0f, y, true); }
+            p.touch(cx + 160, y, false);
+            CHECK(p.moving());
+            int n = 0;
+            for (; p.moving() && n < 1000; ++n) { p.draw(size.first, size.second, s); ::usleep(8000); }
+            CHECK(n > 5 && n < 1000);
+            const uint64_t t0 = carplay::now_us();
+            p.touch(cx, y, true);
+            for (int i = 1; i <= 20; ++i) { p.touch(cx + i * 40.0f * (i % 2 ? 1 : -1), y, true); p.draw(size.first, size.second, s); }
+            std::printf("%s picture while turning: %.1f ms\n", at.c_str(), static_cast<double>(carplay::now_us() - t0) / 20000);
+            p.cancel();
+            CHECK(tap(H::Shot, "0"));
+            shot("shot");
+        }
+        s.job = {Job::Kind::Switch, "a/1", "正在生成模型包", 0.4};
+        s.version = 2;
+        shot("busy");
+        CHECK(!tap(H::Factory));
+        s.job = {};
+        s.version = 3;
+        CHECK(tap(H::Factory) && tap(H::DialogOk) && last == "factory" && tap(H::Back));
+        s.message = "F1 RB22 没能正常显示，已换回原厂模型";
+        s.message_bad = true;
+        s.message_id = 1;
+        s.version = 4;
+        CHECK(tap(H::Card, "b/3"));
+        shot("unfit");
+        CHECK(!tap(H::Download, "b/3") && tap(H::Toast) && last == "dismiss" && tap(H::Back) && tap(H::Card, ""));
+        s.message.clear();
+        s.version = 5;
+        shot("own");
+        CHECK(tap(H::Back) && tap(H::TabSources));
+        shot("sources");
+        CHECK(tap(H::Toggle, "c") && last == "on c" && tap(H::RemoveSource, "b") && tap(H::DialogOk) && last == "unsubscribe b" && tap(H::Check) && last == "check" && !tap(H::RemoveSource, "a"));
+        CHECK(tap(H::Add) && p.typed() == "https://github.com/");
+        for (const char c : std::string("ab/c")) CHECK(tap(H::Key, std::string(1, c)));
+        CHECK(tap(H::Shift) && tap(H::Key, "D") && tap(H::Key, "d") && tap(H::Erase) && p.typed() == "https://github.com/ab/cD");
+        shot("add");
+        last.clear();
+        CHECK(tap(H::Submit) && last.empty()); // asks first
+        shot("trust");
+        CHECK(tap(H::DialogOk) && last == "add https://github.com/ab/cD" && p.screen() == Page::Screen::Sources);
+        CHECK(tap(H::Add) && tap(H::Submit) && !tap(H::DialogOk)); // no repository in it
+        shot("add-bad");
+        s.models.clear(); // its repository was removed while the page is open
+        CHECK(tap(H::Back) && tap(H::TabModels));
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::string what = argc > 1 ? argv[1] : "";
+    if (what.empty() || what == "parts") test_parts();
+    if (what.empty() || what == "zip") test_zip();
+    if (what.empty() || what == "manager") { test_manager(); test_sources(); }
+    if (what.empty() || what == "page") test_page(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "");
+    std::printf("PASSED %s\n", what.c_str());
+}

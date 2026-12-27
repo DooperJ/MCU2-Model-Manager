@@ -1,0 +1,136 @@
+#pragma once
+
+#include "car.h"
+#include "source.h"
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+namespace models {
+
+struct ManagerConfig {
+    std::string home;       // kept: settings, downloaded models, pictures
+    std::string builtin;    // link of the repository that is always there
+    std::vector<std::string> curl = {"curl"};
+    CarConfig car;
+    uint64_t check_every_ms = 6ull * 3600 * 1000;
+};
+
+struct ModelView {
+    enum class State { Available, Downloaded, Update }; // Update = downloaded, and the repository has another one
+    std::string key;           // source id / model id
+    State state = State::Available;
+    bool active = false;       // it is on the car's screen
+    bool stale = false;        // active, but a newer one has been downloaded
+    std::string name, version, new_version, author, text, news, source, unfit; // unfit = why it cannot be used, "" if it can
+    bool scripts = false;
+    int64_t download = 0;      // about; 0 = not known
+    std::string cover;         // picture, "" while there is none
+    std::vector<std::string> spin;
+    std::vector<std::pair<std::string, std::string>> shots; // title, picture
+    bool pictures = false;     // all of them are here
+};
+struct SourceView {
+    std::string id, link, title, status;
+    bool builtin = false, enabled = true, trouble = false;
+    int count = 0;
+};
+struct Job {
+    enum class Kind { None, Check, Download, Pictures, Switch, Factory };
+    Kind kind = Kind::None;
+    std::string key, text;
+    double progress = -1; // 0..1, -1 = not known
+};
+struct Snapshot {
+    uint64_t version = 0;
+    std::vector<ModelView> models;
+    std::vector<SourceView> sources;
+    Job job;
+    std::string message;     // about what ended last
+    bool message_bad = false;
+    uint64_t message_id = 0;
+    bool factory_active = true, foreign = false; // foreign = something was mounted by hand
+    Vehicle vehicle;
+};
+
+// Repositories, downloaded models and what the car shows. One job after the other, on its own thread.
+class Manager {
+public:
+    explicit Manager(ManagerConfig cfg);
+    ~Manager();
+    void start();
+    void stop();
+    Snapshot snapshot() const;
+    uint64_t version() const { return version_; }
+
+    void check(bool even_if_recent);
+    void download(const std::string& key);
+    void pictures(const std::string& key);
+    void use(const std::string& key);
+    void use_factory();
+    void remove(const std::string& key);
+    void cancel(); // the download that runs
+    bool add_source(const std::string& link, std::string& error);
+    void enable_source(const std::string& id, bool on);
+    void remove_source(const std::string& id);
+    void reload(); // the file with the repositories was changed from outside
+    void dismiss_message();
+    bool idle() const;
+
+private:
+    struct Source { Repo repo; bool enabled = true, builtin = false; std::string commit, error; std::vector<Model> models; bool known = false; };
+    struct Installed { std::string key, source, content, commit; Model model; };
+    struct Order { Job::Kind kind; std::string key; bool flag = false; };
+
+    void work();
+    void push(Order o);
+    void do_start();
+    void do_check(const std::string& only);
+    void do_download(const std::string& key);
+    void do_pictures(const std::string& key);
+    void do_switch(const std::string& key);
+    void do_factory(const std::string& why, bool bad);
+    bool build(const Installed& m, std::string& pack, std::string& error);
+    bool get_pictures(const Repo& r, const std::string& commit, const Model& m, bool all);
+    void clean_up();
+
+    void load_sources();
+    bool save_sources() const;
+    void load_installed();
+    bool save_state() const;
+    std::string dir(const char* sub) const { return cfg_.home + "/" + sub; }
+    std::string picture_dir(const Model& m) const { return dir("pictures/") + m.content(); }
+    std::string unfit(const Model& m) const;
+    Installed* installed(const std::string& key);
+    const Model* offered(const std::string& key, const Source** src) const;
+    bool confirm_parked();
+    void step(const std::string& text, double progress = -1);
+    void say(const std::string& text, bool bad = false);
+    void touch(); // builds the picture of all this for the page; mu_ is held
+
+    ManagerConfig cfg_;
+    Car car_;
+    mutable std::mutex mu_;
+    std::condition_variable wake_;
+    std::deque<Order> orders_;
+    std::vector<Source> sources_;
+    std::vector<Installed> installed_;
+    Job job_;
+    Snapshot shown_;
+    std::string message_;
+    bool message_bad_ = false;
+    uint64_t message_id_ = 0;
+    // what the car shows: the key and content of our model, "" = its own
+    std::string active_key_, active_content_, pending_;
+    std::string base_sha_;
+    bool car_ready_ = false, covered_ = false;
+    Vehicle vehicle_;
+    uint64_t checked_at_ = 0;
+    std::atomic<uint64_t> version_{0};
+    std::atomic<bool> stop_{false}, cancel_{false}, busy_{false};
+    std::thread thread_;
+};
+
+} // namespace models
