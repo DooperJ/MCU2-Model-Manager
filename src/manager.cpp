@@ -451,8 +451,9 @@ void Manager::do_check(const std::string& only) {
         std::string error, commit, text;
         std::vector<Model> got;
         bool drop = false;
-        const auto offline = [&] { return "连不上 " + host + "，稍后再试"; };
-        Fetch::Result r = fetch.get({{{t.repo.refs_url()}, refs, 32 << 20}}, cancel_);
+        Fetch::Result r = Fetch::Result::Ok;
+        const auto offline = [&] { return r == Fetch::Result::Broken ? "车机上的下载工具不能用" : "连不上 " + host + "，稍后再试"; };
+        r = fetch.get({{{t.repo.refs_url()}, refs, 32 << 20}}, cancel_);
         if (r == Fetch::Result::Cancelled) return;
         if (r == Fetch::Result::NotFound) { error = "找不到这个仓库，或者它不是公开的"; drop = true; }
         else if (r != Fetch::Result::Ok) error = offline();
@@ -570,7 +571,7 @@ void Manager::do_download(const std::string& key) {
         if (!stop_) say("已取消下载");
         return;
     }
-    if (got != Fetch::Result::Ok) return fail(got == Fetch::Result::NotFound ? "仓库里已经没有这个版本" : "网络不通，稍后再试");
+    if (got != Fetch::Result::Ok) return fail(got == Fetch::Result::NotFound ? "仓库里已经没有这个版本" : got == Fetch::Result::Broken ? "车机上的下载工具不能用" : "网络不通，稍后再试");
     step("正在校验");
     Zip z;
     if (!z.open(part) || z.entries().empty()) return fail("文件不完整");

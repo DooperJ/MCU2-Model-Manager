@@ -157,7 +157,7 @@ struct World {
         script(t.dir + "/lv", "cat " + car + "/gear\n");
         write_file(car + "/gear", "P\n");
         // curl: each address is a file in web/, / written as %
-        script(t.dir + "/curl", "cat > " + t.dir + "/cfg.$$\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do echo 000; n=$((n-1)); done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
+        script(t.dir + "/curl", "[ \"$1\" = -q ] || exit 2\nfor a; do case \"$a\" in -K) exit 2;; --url|--output) k=${a#--};; *) [ -z \"$k\" ] || echo \"$k = $a\"; k=;; esac; done > " + t.dir + "/cfg.$$\n[ ! -e " + web + "/offline ] || { grep -c '^url' " + t.dir + "/cfg.$$ | while read n; do while [ $n -gt 0 ]; do echo 000; n=$((n-1)); done; done; rm " + t.dir + "/cfg.$$; exit 6; }\n"
                "R=0\nwhile read -r k e v; do case $k in url) u=$(echo \"$v\" | tr -d '\"' | sed 's#^https://##; s#/#%#g');; output) o=$(echo \"$v\" | tr -d '\"')\n"
                "echo \"$u\" >> " + web + "/asked\n[ ! -e \"" + web + "/slow\" ] || sleep 5\nif [ -e \"" + web + "/$u\" ]; then cp \"" + web + "/$u\" \"$o\"; echo 200; R=0; else echo 404; R=22; fi;; esac; done < " + t.dir + "/cfg.$$\nrm " + t.dir + "/cfg.$$\nexit $R\n");
         cfg.home = t.dir + "/home";
@@ -342,6 +342,15 @@ void test_sources() {
     const std::string key = s.models[0].key, id = s.sources[1].id;
     m.download(key);
     CHECK(settled(m) && m.snapshot().models[0].state == State::Downloaded);
+    // A curl that is of no use is not taken for a missing network.
+    {
+        World v;
+        script(v.t.dir + "/curl", "exit 2\n");
+        Manager b(v.cfg);
+        b.start();
+        b.check(true);
+        CHECK(settled(b) && b.snapshot().sources[0].status.find("下载工具") != std::string::npos);
+    }
     // Offline: what was known stays.
     write_file(w.web + "/offline", "");
     m.check(true);

@@ -229,26 +229,29 @@ Fetch::Result Fetch::get(const std::vector<Item>& items, const std::atomic<bool>
     for (const auto& i : items) most = std::max(most, i.urls.size());
     // One call for all of them keeps the connection; what is missing is asked for at its other address.
     for (size_t round = 0; round < most + 1 && !todo.empty(); ++round) {
-        std::string cfg = "silent\nlocation\nfail\ngloboff\nretry = 2\nretry-delay = 1\nconnect-timeout = 12\nspeed-limit = 300\nspeed-time = 20\n"
-                          "user-agent = \"apviz-models\"\n";
-        bool first = true;
+        // Plain arguments: the car's curl is built without -K and its settings file.
+        std::vector<std::string> args = curl_;
+        args.push_back("-q"); // no settings from elsewhere; has to be the first
         for (const Item* i : todo) {
             ::unlink(i->to.c_str());
-            if (!first) cfg += "next\nsilent\nlocation\nfail\ngloboff\nretry = 2\nretry-delay = 1\nconnect-timeout = 12\nspeed-limit = 300\nspeed-time = 20\nuser-agent = \"apviz-models\"\n";
-            first = false;
-            cfg += "proto = \"=https\"\nproto-redir = \"=https\"\nmax-filesize = " + std::to_string(i->max) + "\nwrite-out = \"%{http_code}\\n\"\n";
-            cfg += "url = \"" + i->urls[round % i->urls.size()] + "\"\noutput = \"" + i->to + "\"\n";
+            if (i != todo.front()) args.push_back("--next");
+            args.insert(args.end(), {"--silent", "--show-error", "--location", "--fail", "--globoff", "--retry", "2", "--retry-delay", "1",
+                                     "--connect-timeout", "12", "--speed-limit", "300", "--speed-time", "20", "--user-agent", "apviz-models",
+                                     "--proto", "=https", "--proto-redir", "=https", "--max-filesize", std::to_string(i->max),
+                                     "--write-out", "%{http_code}\\n", "--url", i->urls[round % i->urls.size()], "--output", i->to});
         }
-        std::vector<std::string> args = curl_;
-        args.insert(args.end(), {"-q", "-K", "-"}); // -q: no settings from elsewhere
         std::string codes;
-        const int code = run(args, cfg, &codes, 15 * 60 * 1000, &cancel, [&] {
+        const int code = run(args, "", &codes, 15 * 60 * 1000, &cancel, [&] {
             if (!progress) return;
             int64_t n = 0;
             for (const auto& i : items) n += std::max<int64_t>(0, file_size(i.to));
             progress(n);
         });
         if (cancel) return Result::Cancelled;
+        if (code == 2 || code == 126 || code == 127) { // it does not know an option, or is not there
+            LOGE(kTag, "curl cannot be used here: exit code %d", code);
+            return Result::Broken;
+        }
         std::vector<std::string> http;
         for (size_t p = 0, e; (e = codes.find('\n', p)) != std::string::npos; p = e + 1) http.push_back(codes.substr(p, e - p));
         std::vector<const Item*> left;

@@ -55,7 +55,7 @@ bool parse_manifest(const std::string& text, std::vector<Model>& out, std::strin
 class Fetch {
 public:
     struct Item { std::vector<std::string> urls; std::string to; int64_t max = 0; int64_t size = -1; /* if known */ };
-    enum class Result { Ok, Offline, NotFound, Failed, Cancelled };
+    enum class Result { Ok, Offline, NotFound, Failed, Cancelled, Broken };
     explicit Fetch(std::vector<std::string> curl) : curl_(std::move(curl)) {}
     // All of them, or an error. `progress` gets the bytes that have arrived.
     Result get(const std::vector<Item>& items, const std::atomic<bool>& cancel, const std::function<void(int64_t)>& progress = {}) const;
