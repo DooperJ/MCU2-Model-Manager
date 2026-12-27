@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <set>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 namespace models {
@@ -270,7 +272,7 @@ std::string Manager::unfit(const Model& m) const {
 
 void Manager::touch() {
     Snapshot s;
-    const auto fill = [&](ModelView& v, const Model& m) {
+    const auto fill = [&](ModelView& v, const Model& m, const Model& pics) {
         v.name = m.name;
         v.version = m.version;
         v.author = m.author;
@@ -278,18 +280,20 @@ void Manager::touch() {
         v.scripts = m.scripts;
         v.download = m.download;
         v.unfit = unfit(m);
-        const std::string d = picture_dir(m);
-        const int n = static_cast<int>(m.spin.size());
+        const std::string d = picture_dir(pics);
+        const int n = static_cast<int>(pics.spin.size());
         std::vector<int> there;
-        for (int i = 0; i < n; ++i) if (good_picture(d, m.spin[static_cast<size_t>(i)])) there.push_back(i);
+        for (int i = 0; i < n; ++i) if (good_picture(d, pics.spin[static_cast<size_t>(i)])) there.push_back(i);
         v.pictures = static_cast<int>(there.size()) == n;
+        v.have = static_cast<int>(there.size());
+        v.total = n + static_cast<int>(pics.shots.size());
         for (int i = 0; i < n && !there.empty(); ++i) {
             const auto far = [&](int k) { const int x = std::abs(k - i); return std::min(x, n - x); };
             const int k = *std::min_element(there.begin(), there.end(), [&](int a, int b) { return far(a) < far(b); });
-            v.spin.push_back(d + "/" + picture_name(m.spin[static_cast<size_t>(k)]));
+            v.spin.push_back(d + "/" + picture_name(pics.spin[static_cast<size_t>(k)]));
         }
-        for (const auto& x : m.shots) {
-            if (good_picture(d, x.file)) v.shots.emplace_back(x.title, d + "/" + picture_name(x.file));
+        for (const auto& x : pics.shots) {
+            if (good_picture(d, x.file)) { v.shots.emplace_back(x.title, d + "/" + picture_name(x.file)); ++v.have; }
             else v.pictures = false;
         }
         if (!v.spin.empty()) v.cover = v.spin[0];
@@ -299,11 +303,12 @@ void Manager::touch() {
         ModelView v;
         v.key = m.key;
         v.state = ModelView::State::Downloaded;
-        fill(v, m.model);
+        const Model* o = offered(m.key, nullptr);
+        fill(v, m.model, o && o->content() == m.content ? *o : m.model); // there may be better pictures of the same one
         Repo r;
         std::string error;
         v.source = Repo::parse(m.source, r, error) ? r.title() : m.source;
-        if (const Model* o = offered(m.key, nullptr); o && o->content() != m.content) {
+        if (o && o->content() != m.content) {
             v.state = ModelView::State::Update;
             v.new_version = o->version;
             v.news = o->news;
@@ -329,7 +334,7 @@ void Manager::touch() {
             if (installed(key)) continue;
             ModelView v;
             v.key = key;
-            fill(v, m);
+            fill(v, m, m);
             v.download = 0; // it comes with all the others of its repository
             for (const auto& x : src.models) v.download += x.download;
             v.source = x.title;
@@ -368,6 +373,7 @@ void Manager::say(const std::string& text, bool bad) {
 // --- The thread ---
 
 void Manager::work() {
+    ::setpriority(PRIO_PROCESS, static_cast<id_t>(::syscall(SYS_gettid)), 5); // the page goes first
     while (!stop_) {
         Order o;
         {
@@ -512,6 +518,8 @@ void Manager::do_check(const std::string& only) {
         }
         if (error.empty()) for (const auto& m : got) get_pictures(t.repo, commit, m, false);
     }
+    int more = cfg_.prefetch;
+    for (const auto& m : snapshot().models) if (!m.pictures && more-- > 0) pictures(m.key); // gives way to all the rest
     std::lock_guard<std::mutex> lk(mu_);
     if (only.empty() && !bad) checked_at_ = now_ms();
     touch();
@@ -542,6 +550,7 @@ bool Manager::get_pictures(const Repo& r, const std::string& commit, const Model
     }
     // Each one is shown as soon as it is complete.
     std::set<const ModelFile*> looked;
+    uint64_t told = 0;
     const auto take = [&](int64_t) {
         bool more = false;
         for (const auto* f : want) {
@@ -550,7 +559,8 @@ bool Manager::get_pictures(const Repo& r, const std::string& commit, const Model
             looked.insert(f);
             if (sha256_file(part) == f->sha256 && (exists(p) || ::link(part.c_str(), p.c_str()) == 0)) more = true;
         }
-        if (!more) return;
+        if (!more || (now_ms() - told < 250 && looked.size() < want.size())) return;
+        told = now_ms();
         std::lock_guard<std::mutex> lk(mu_);
         touch();
     };
@@ -572,11 +582,13 @@ void Manager::do_pictures(const std::string& key) {
     {
         std::lock_guard<std::mutex> lk(mu_);
         const Source* s = nullptr;
-        if (const Installed* i = installed(key)) {
+        const Installed* i = installed(key);
+        const Model* o = offered(key, &s);
+        if (i && !(o && o->content() == i->content)) {
             m = i->model;
             commit = i->commit;
             if (!Repo::parse(i->source, r, error)) return;
-        } else if (const Model* o = offered(key, &s)) {
+        } else if (o) {
             m = *o;
             r = s->repo;
             commit = s->commit;
@@ -732,7 +744,7 @@ void Manager::do_switch(const std::string& key) {
     if (!error.empty()) return say(m.model.name + " 没有换上：" + error, true);
     step("正在换上，画面会消失十几秒");
     if (!car_.cover(pack)) return do_factory(m.model.name + " 没有换上，已换回原厂模型", true);
-    const std::string trouble = car_.restart(ours, [&] { return stop_.load(); });
+    const std::string trouble = car_.restart(ours, [&] { return stop_.load(); }, [&] { step("屏幕关着，亮起后继续确认"); });
     if (stop_) return; // the next start finds `pending` and puts the car's own one back
     if (!trouble.empty()) return do_factory(m.model.name + " 没能正常显示，已换回原厂模型", true);
     const Vehicle seen = car_.vehicle();
@@ -772,8 +784,8 @@ void Manager::do_factory(const std::string& why, bool bad) {
 void Manager::clean_up() {
     std::lock_guard<std::mutex> lk(mu_);
     std::set<std::string> keep;
-    for (const auto& m : installed_) keep.insert(m.content);
-    for (const auto& s : sources_) for (const auto& m : s.models) keep.insert(m.content());
+    for (const auto& m : installed_) keep.insert(m.model.pictures_id());
+    for (const auto& s : sources_) for (const auto& m : s.models) keep.insert(m.pictures_id());
     for (const auto& d : list_dir(dir("pictures"))) if (!keep.count(d)) remove_tree(dir("pictures/") + d);
 }
 

@@ -2,8 +2,13 @@
 
 #include "ui/canvas.h"
 
+#include <condition_variable>
 #include <list>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace models {
@@ -26,6 +31,24 @@ public:
 private:
     struct Item { std::string key; Picture picture; };
     std::list<Item> items_; // last used first
+};
+
+// The pictures all around a car. A thread unpacks those next to the one that is shown, so that turning never waits.
+class Spinner {
+public:
+    ~Spinner();
+    // `index` is wanted now. Returns it, or the nearest one that is ready, or nothing yet.
+    std::shared_ptr<const Picture> get(const std::vector<std::string>& paths, int index, bool* exact);
+    void clear();
+private:
+    void work();
+    std::mutex mu_;
+    std::condition_variable wake_;
+    std::vector<std::string> paths_;
+    int index_ = 0;
+    std::map<std::string, std::shared_ptr<const Picture>> ready_; // by path; one that is damaged is there, too
+    bool stop_ = false;
+    std::thread thread_;
 };
 
 } // namespace models

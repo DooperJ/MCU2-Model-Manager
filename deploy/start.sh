@@ -32,7 +32,7 @@ export DISPLAY=:0
 setsid sh -c '
     echo $$ > /sys/fs/cgroup/memory/tasks
     echo $$ > '"$RUN"'/pid
-    renice -n 5 $$ >/dev/null 2>&1 || true
+    renice -n 0 $$ >/dev/null 2>&1 || true
     exec taskset -c 0,2,3 sh '"$RUN"'/keep.sh "$@"
 ' apviz-models "$RUN/apviz-modelsd" --home "$HOME_DIR" --run-dir "$RUN" </dev/null >>"$RUN/log" 2>&1 &
 sleep 1

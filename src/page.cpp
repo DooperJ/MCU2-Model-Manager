@@ -14,7 +14,7 @@ using State = ModelView::State;
 namespace {
 constexpr Color kText = rgb(0xF4F5F8), kDim = rgb(0x9AA0AE), kTile = rgb(0x171A23), kButton = rgb(0x2A2E3B), kDown = rgb(0x3A4052);
 constexpr Color kAccent = rgb(0x4C9BFF), kAccentTo = rgb(0x2563EB), kGreen = rgb(0x3DDC84), kAmber = rgb(0xFFB23E), kRed = rgb(0xFF5C5C);
-constexpr float kTurnPixels = 22; // of the finger for one picture
+constexpr float kPixelsPerDegree = 5.2f; // of the finger
 
 std::string megabytes(int64_t n) {
     char b[32];
@@ -42,6 +42,10 @@ void Page::go(Screen s, const std::string& key) {
     key_ = key;
     shot_ = -1;
     turn_ = scroll_ = speed_ = 0;
+    spinner_.clear();
+    big_.reset();
+    big_path_.clear();
+    waiting_ = false;
     error_.clear();
     ++rev_;
     if (s == Screen::Add) { text_ = "https://github.com/"; shift_ = false; }
@@ -61,18 +65,18 @@ void Page::touch(float x, float y, bool down) {
         x0_ = last_x_ = x;
         y0_ = last_y_ = y;
         moved_at_ = now;
-        ++rev_;
+        if (press_.id != Hit::Preview) ++rev_; // it looks the same when pressed
         return;
     }
     const bool turning = press_.id == Hit::Preview;
     if (down) {
-        if (!dragging_ && std::hypot(x - x0_, y - y0_) > 14 * k_) { dragging_ = true; ++rev_; }
+        if (!dragging_ && std::hypot(x - x0_, y - y0_) > 14 * k_) { dragging_ = true; if (!turning) ++rev_; }
         if (!dragging_) return;
         const float d = turning ? x - last_x_ : last_y_ - y;
         const float dt = static_cast<float>(std::max<uint64_t>(1, now - moved_at_));
         if (d != 0) speed_ = 0.6f * speed_ + 0.4f * d / dt;
         if (turning) {
-            turn_ += d / (kTurnPixels * k_);
+            turn_ -= d / (kPixelsPerDegree * k_); // the side one touches goes with the finger
         } else if (dialog_.act == Hit::None) {
             const float to = std::clamp(scroll_ + d, 0.0f, scroll_max_);
             if (to != scroll_) { scroll_ = to; ++rev_; }
@@ -87,7 +91,7 @@ void Page::touch(float x, float y, bool down) {
     touching_ = dragging_ = false;
     if (now - moved_at_ > 80 || (!turning && dialog_.act != Hit::None) || tapped) speed_ = 0;
     if (speed_ == 0) press_ = {{}, Hit::None, ""};
-    ++rev_;
+    if (!turning) ++rev_;
     if (tapped && b.id != Hit::None && b.rect.contains(x, y)) tap(b);
 }
 
@@ -166,14 +170,14 @@ bool Page::draw(int w, int h, const Snapshot& s) {
         const float dt = static_cast<float>(std::min<uint64_t>(now - moved_at_, 50));
         moved_at_ = now;
         if (press_.id == Hit::Preview) {
-            turn_ += speed_ * dt / (kTurnPixels * k_);
+            turn_ -= speed_ * dt / (kPixelsPerDegree * k_);
         } else {
             const float to = std::clamp(scroll_ + speed_ * dt, 0.0f, scroll_max_);
             if (to == scroll_) speed_ = 0;
             scroll_ = to;
             ++rev_;
         }
-        speed_ *= std::pow(0.996f, dt);
+        speed_ *= std::pow(press_.id == Hit::Preview ? 0.993f : 0.996f, dt);
         if (std::fabs(speed_) < 0.03f) speed_ = 0;
         if (speed_ == 0) press_ = {{}, Hit::None, ""};
     }
@@ -187,15 +191,7 @@ bool Page::draw(int w, int h, const Snapshot& s) {
         if (screen_ == Screen::Detail && !key_.empty() && !model(key_)) go(Screen::Models); // its repository is gone
     }
     if (toast_until_ && now >= toast_until_) { toast_until_ = 0; ++rev_; }
-    if (screen_ == Screen::Detail && drawn_rev_ == rev_ && s.version == drawn_version_ && w == w_ && h == h_) {
-        if (shot_ >= 0 || dialog_.act != Hit::None) return false;
-        const ModelView* m = model(key_);
-        const size_t n = key_.empty() ? factory_spin_.size() : m ? m->spin.size() : 0;
-        if (wrap(turn_, static_cast<int>(n)) == drawn_turn_) return false;
-        draw_preview(); // only the picture
-        draw_toast(true);
-        return true;
-    }
+    if (screen_ == Screen::Detail) choose_picture();
     if (drawn_rev_ == rev_ && s.version == drawn_version_ && w == w_ && h == h_) return false;
     if (w != w_ || h != h_) canvas_.resize(w, h);
     w_ = w;
@@ -341,28 +337,52 @@ void Page::draw_models() {
     header("车辆模型", false);
 }
 
-void Page::draw_preview() {
+// Which picture belongs there now; cheap enough to be asked for every time.
+void Page::choose_picture() {
     const ModelView* m = model(key_);
+    if (!key_.empty() && !m) return;
     const auto& spin = key_.empty() ? factory_spin_ : m->spin;
     const auto& shots = key_.empty() ? factory_shots_ : m->shots;
-    std::string path;
-    const float s = k_;
-    drawn_turn_ = wrap(turn_, static_cast<int>(spin.size()));
-    if (shot_ >= 0 && shot_ < static_cast<int>(shots.size())) path = shots[static_cast<size_t>(shot_)].second;
-    else if (!spin.empty()) path = spin[static_cast<size_t>(drawn_turn_)];
-    canvas_.round_rect(preview_, 28 * s, kTile);
-    if (path.empty()) {
-        canvas_.text(font_, s_.job.kind == Job::Kind::Pictures ? "正在下载预览图…" : "暂无预览", preview_.cx(), preview_.cy() + 10 * s, 28 * s, rgb(0x596070), false, Canvas::Align::Center);
+    if (shot_ >= 0 && shot_ < static_cast<int>(shots.size())) {
+        const std::string& path = shots[static_cast<size_t>(shot_)].second;
+        if (path != big_path_) big_ = std::make_shared<const Picture>(load_jpeg(path, 4096, 4096));
+        big_path_ = path;
+        waiting_ = false;
         return;
     }
-    // Not kept: turning goes through all of them, and one takes only a few ms.
-    draw_picture(canvas_, load_jpeg(path, static_cast<int>(preview_.w), static_cast<int>(preview_.h)), preview_, 28 * s, preview_);
-    if (m && !m->pictures) canvas_.text(font_, "正在加载预览图…", preview_.right() - 28 * s, preview_.bottom() - 22 * s, 22 * s, kDim, false, Canvas::Align::Right);
-    if (shot_ < 0 && spin.size() > 1) {
-        const float bw = 230 * s, y = preview_.bottom() - 30 * s;
-        canvas_.round_rect({preview_.cx() - bw / 2, y, bw, 6 * s}, 3 * s, rgb(0xFFFFFF, 0.12f));
-        const float at = static_cast<float>(wrap(turn_, static_cast<int>(spin.size()))) / static_cast<float>(spin.size() - 1);
-        canvas_.round_rect({preview_.cx() - bw / 2 + at * (bw - 44 * s), y, 44 * s, 6 * s}, 3 * s, rgb(0xFFFFFF, 0.6f));
+    big_path_.clear();
+    const int n = static_cast<int>(spin.size());
+    if (n == 0) { big_.reset(); waiting_ = false; return; }
+    bool there = false;
+    const auto p = spinner_.get(spin, wrap(turn_ / 360 * static_cast<float>(n) + 0.5f, n), &there);
+    if (!p != !big_) ++rev_;
+    big_ = p;
+    waiting_ = !there;
+}
+
+std::shared_ptr<const Picture> Page::overlay(RectF& to) const {
+    to = picture_at_;
+    return screen_ == Screen::Detail && dialog_.act == Hit::None ? big_ : nullptr;
+}
+
+void Page::draw_preview() {
+    const float s = k_;
+    const ModelView* m = model(key_);
+    const bool loading = m && !m->pictures && m->total > 0;
+    canvas_.round_rect(preview_, 28 * s, kTile);
+    picture_at_ = {preview_.x, preview_.y, preview_.w, preview_.h - 52 * s};
+    if (dialog_.act != Hit::None && big_) draw_picture(canvas_, *big_, picture_at_, 28 * s, preview_); // under the dialog
+    if (!big_) canvas_.text(font_, loading || waiting_ ? "正在加载预览图…" : "暂无预览", preview_.cx(), preview_.cy() + 10 * s, 30 * s, kDim, false, Canvas::Align::Center);
+    const float y = preview_.bottom() - 26 * s;
+    if (loading) {
+        const std::string t = "正在加载预览图 " + std::to_string(m->have) + " / " + std::to_string(m->total);
+        const float tw = font_.measure(t, 24 * s), bw = 240 * s, x = preview_.cx() - (tw + 20 * s + bw) / 2;
+        canvas_.text(font_, t, x, y + 4 * s, 24 * s, kText);
+        const RectF bar{x + tw + 20 * s, y - 9 * s, bw, 8 * s};
+        canvas_.round_rect(bar, 4 * s, kButton);
+        canvas_.round_rect({bar.x, bar.y, std::max(bar.h, bar.w * static_cast<float>(m->have) / static_cast<float>(m->total)), bar.h}, 4 * s, kAccent, kAccentTo);
+    } else if (shot_ < 0 && big_) {
+        canvas_.text(font_, "左右拖动，旋转查看", preview_.cx(), y + 4 * s, 23 * s, rgb(0x6C7383), false, Canvas::Align::Center);
     }
 }
 
@@ -550,18 +570,18 @@ void Page::draw_add() {
     }
 }
 
-void Page::draw_toast(bool again) {
+void Page::draw_toast() {
     if (!toast_until_ || s_.message.empty()) return;
     const float s = k_, size = 26 * s, most = w_ - 160 * s;
     const std::string t = font_.fit(s_.message, size, most - 110 * s);
     const float tw = font_.measure(t, size) + 110 * s;
-    const RectF r{(w_ - tw) / 2, 132 * s, tw, 76 * s};
+    const RectF r{(w_ - tw) / 2, (screen_ == Screen::Detail ? 22 : 132) * s, tw, 76 * s};
     const Color c = s_.message_bad ? kAmber : kGreen;
     canvas_.round_rect(r, r.h / 2, rgb(0x2B3040));
     canvas_.round_rect_stroke(r, r.h / 2, 2 * s, c.alpha(0.6f));
     canvas_.circle(r.x + 38 * s, r.cy(), 9 * s, c);
     canvas_.text(font_, t, r.x + 64 * s, r.cy() + 9 * s, size, kText);
-    if (!again) box(r, Hit::Toast);
+    box(r, Hit::Toast);
 }
 
 void Page::draw_dialog() {

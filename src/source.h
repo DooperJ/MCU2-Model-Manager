@@ -45,7 +45,8 @@ struct Model {
     bool scripts = false;                         // brings program code
     int64_t size = 0, download = 0;               // unpacked; and about what has to be loaded
 
-    std::string content() const; // changes whenever a file does
+    std::string content() const; // changes whenever a file does that goes to the car
+    std::string pictures_id() const;
     Json json() const;
     static bool parse(const Json& j, Model& out, std::string& error);
 };

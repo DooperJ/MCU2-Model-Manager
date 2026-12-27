@@ -108,15 +108,15 @@ bool Car::cover(const std::string& pack) {
     return run(with(cfg_.mount, {"--bind", pack, cfg_.package}), "", nullptr, 10000) == 0 && shows(pack);
 }
 
-std::string Car::restart(const std::vector<std::string>& ours, const std::function<bool()>& stop) const {
+std::string Car::restart(const std::vector<std::string>& ours, const std::function<bool()>& stop, const std::function<void()>& paused) const {
     const std::string log = cfg_.log_dir + "/current";
     int fd = ::open(log.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd >= 0) ::lseek(fd, 0, SEEK_END);
     std::string out;
     if (run(cfg_.restart, "", &out, 30000) != 0) LOGW(kTag, "restart of the renderer: %s", out.c_str()); // the log decides
     StartCheck check(ours);
-    const uint64_t begin = carplay::now_ms();
-    uint64_t shown = 0;
+    uint64_t begin = carplay::now_ms(), shown = 0, asked = 0, last = begin;
+    bool frozen = false;
     std::string problem;
     for (;;) {
         char buf[16384];
@@ -129,6 +129,21 @@ std::string Car::restart(const std::vector<std::string>& ours, const std::functi
             continue;
         }
         const uint64_t now = carplay::now_ms();
+        if (now - asked >= 1000) {
+            asked = now;
+            std::string s;
+            const bool was = frozen;
+            frozen = !cfg_.status.empty() && run(cfg_.status, "", &s, 2000) == 0 && s.find("paused") != std::string::npos;
+            if (frozen && !was) {
+                LOGI(kTag, "the renderer is paused, the screen is off");
+                if (paused) paused();
+            }
+        }
+        if (frozen) {
+            begin += now - last;
+            if (shown) shown += now - last;
+        }
+        last = now;
         if (!check.trouble().empty()) { problem = check.trouble(); break; }
         if (check.shown() && !shown) shown = now;
         if (shown && now - shown >= static_cast<uint64_t>(cfg_.settle_ms)) break;

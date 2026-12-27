@@ -108,4 +108,73 @@ const Picture& PictureCache::get(const std::string& path, int w, int h) {
     return items_.front().picture;
 }
 
+namespace {
+constexpr int kAhead = 11; // on both sides
+int apart(int a, int b, int n) {
+    const int d = std::abs(a - b);
+    return std::min(d, n - d);
+}
+} // namespace
+
+Spinner::~Spinner() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        stop_ = true;
+    }
+    wake_.notify_all();
+    if (thread_.joinable()) thread_.join();
+}
+
+void Spinner::clear() {
+    std::lock_guard<std::mutex> lk(mu_);
+    paths_.clear();
+    ready_.clear();
+}
+
+std::shared_ptr<const Picture> Spinner::get(const std::vector<std::string>& paths, int index, bool* exact) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!thread_.joinable()) thread_ = std::thread([this] { work(); });
+    if (paths != paths_ || index != index_) {
+        paths_ = paths;
+        index_ = index;
+        wake_.notify_all();
+    }
+    const int n = static_cast<int>(paths_.size());
+    std::shared_ptr<const Picture> best;
+    *exact = ready_.count(paths_[static_cast<size_t>(index)]) != 0; // also if it is damaged: nothing better will come
+    for (int i = 0, far = n; i < n; ++i) {
+        const auto at = ready_.find(paths_[static_cast<size_t>(i)]);
+        if (at == ready_.end() || !at->second->ok() || apart(i, index, n) >= far) continue;
+        far = apart(i, index, n);
+        best = at->second;
+    }
+    return best;
+}
+
+void Spinner::work() {
+    std::unique_lock<std::mutex> lk(mu_);
+    while (!stop_) {
+        const int n = static_cast<int>(paths_.size());
+        std::string next;
+        for (int d = 0; n > 0 && d <= std::min(kAhead, n / 2) && next.empty(); ++d) {
+            for (const int i : {index_ + d, index_ - d}) {
+                const std::string& p = paths_[static_cast<size_t>(((i % n) + n) % n)];
+                if (!ready_.count(p)) { next = p; break; }
+            }
+        }
+        if (next.empty()) { wake_.wait(lk); continue; }
+        lk.unlock();
+        auto p = std::make_shared<const Picture>(load_jpeg(next, 4096, 4096)); // as it is: this is the fastest
+        lk.lock();
+        const int now = static_cast<int>(paths_.size());
+        for (int i = 0; i < now; ++i) if (paths_[static_cast<size_t>(i)] == next) { ready_[next] = p; break; }
+        // Not more than what is around the place, or 40 MB would become 130.
+        for (auto it = ready_.begin(); it != ready_.end();) {
+            bool near = false;
+            for (int i = 0; i < now && !near; ++i) near = apart(i, index_, now) <= kAhead + 2 && paths_[static_cast<size_t>(i)] == it->first;
+            it = near ? std::next(it) : ready_.erase(it);
+        }
+    }
+}
+
 } // namespace models

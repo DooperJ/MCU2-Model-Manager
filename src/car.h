@@ -13,6 +13,7 @@ struct CarConfig {
     std::string log_dir = "/var/log/apviz";
     std::vector<std::string> mount = {"mount"}, umount = {"umount"};
     std::vector<std::string> restart = {"sv", "restart", "apviz"};
+    std::vector<std::string> status = {"sv", "status", "apviz"}; // says "paused" while the car has frozen it (screen off)
     std::vector<std::string> gear = {"/usr/local/bin/lv", "VAPI_shiftState"};
     int start_ms = 60000; // the renderer has to show the model within this time
     int settle_ms = 4000; // and to stay quiet this long
@@ -51,8 +52,9 @@ public:
     Vehicle vehicle() const;
     bool cover(const std::string& pack);  // instead of whatever is there now
     bool uncover();
-    // Restarts the renderer and waits until it shows the car. "" = fine, else what went wrong.
-    std::string restart(const std::vector<std::string>& ours, const std::function<bool()>& stop = {}) const;
+    // Restarts the renderer and waits until it shows the car; time while
+    // the screen is off does not count. "" = fine, else what went wrong.
+    std::string restart(const std::vector<std::string>& ours, const std::function<bool()>& stop = {}, const std::function<void()>& paused = {}) const;
 
 private:
     CarConfig cfg_;

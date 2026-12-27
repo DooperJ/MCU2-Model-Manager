@@ -153,12 +153,17 @@ std::string find_commit(const std::string& refs, const std::string& ref) {
 
 std::string Model::content() const {
     std::vector<std::string> lines;
-    for (const auto& f : files) lines.push_back(f.path + " " + f.sha256);
-    for (const auto& f : spin) lines.push_back("spin " + f.sha256);
-    for (const auto& s : shots) lines.push_back("shot " + s.title + " " + s.file.sha256);
-    std::sort(lines.begin(), lines.begin() + static_cast<long>(files.size()));
+    for (const auto& f : files) lines.push_back(f.path + " " + f.sha256 + "\n");
+    std::sort(lines.begin(), lines.end());
     std::string all;
-    for (const auto& l : lines) all += l + "\n";
+    for (const auto& l : lines) all += l;
+    return sha256(all).substr(0, 24);
+}
+
+std::string Model::pictures_id() const {
+    std::string all;
+    for (const auto& f : spin) all += f.sha256;
+    for (const auto& s : shots) all += s.title + s.file.sha256;
     return sha256(all).substr(0, 24);
 }
 

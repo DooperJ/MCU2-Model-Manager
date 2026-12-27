@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
     };
     hooks.touch = [&](float x, float y, bool down) { page.touch(x, y, down); };
     hooks.cancel = [&] { page.cancel(); };
+    hooks.overlay = [&](carplay::RectF& to) { return page.overlay(to); };
     hooks.moving = [&] { return page.moving(); };
 
     std::thread reload([&] {

@@ -33,7 +33,9 @@ public:
 
     // Paints if something changed. True if it did.
     bool draw(int w, int h, const Snapshot& s);
-    bool moving() const { return speed_ != 0; } // draw again soon
+    // The big picture of a model, to be drawn over the canvas; none while something else lies on top.
+    std::shared_ptr<const Picture> overlay(carplay::RectF& to) const;
+    bool moving() const { return speed_ != 0 || waiting_; } // draw again soon
     const carplay::Canvas& canvas() const { return canvas_; }
 
     void touch(float x, float y, bool down);
@@ -59,7 +61,8 @@ private:
     void draw_sources();
     void draw_add();
     void draw_dialog();
-    void draw_toast(bool again = false);
+    void draw_toast();
+    void choose_picture();
     void button(const carplay::RectF& r, const std::string& label, Hit id, const std::string& arg, int look, bool enabled = true);
     float paragraph(const std::string& text, float x, float y, float width, float size, carplay::Color c, int max_lines);
     void box(const carplay::RectF& r, Hit id, const std::string& arg = "") { boxes_.push_back({r, id, arg}); }
@@ -80,10 +83,12 @@ private:
     Screen screen_ = Screen::Models;
     std::string key_;          // model on the detail screen, "" = the car's own
     int shot_ = -1;            // -1 = the one that turns
-    float turn_ = 0;           // in pictures
-    int drawn_turn_ = -1;
-    bool only_turn_ = false;   // nothing but the picture has changed
-    carplay::RectF preview_;
+    float turn_ = 0;           // degrees
+    carplay::RectF preview_, picture_at_;
+    Spinner spinner_;
+    std::shared_ptr<const Picture> big_;
+    std::string big_path_;     // of a single picture
+    bool waiting_ = false;     // it is not the one yet that belongs here
     float scroll_ = 0, scroll_max_ = 0;
     std::string text_, error_;
     bool shift_ = false;

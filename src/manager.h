@@ -16,6 +16,7 @@ struct ManagerConfig {
     std::vector<std::string> curl = {"curl"};
     CarConfig car;
     uint64_t check_every_ms = 6ull * 3600 * 1000;
+    int prefetch = 6;          // load the pictures of so many models without being asked
 };
 
 struct ModelView {
@@ -31,6 +32,7 @@ struct ModelView {
     std::vector<std::string> spin; // one per angle; the nearest there is while they are being loaded
     std::vector<std::pair<std::string, std::string>> shots; // title, picture
     bool pictures = false;     // all of them are here
+    int have = 0, total = 0;   // how many
 };
 struct SourceView {
     std::string id, link, title, status;
@@ -102,7 +104,7 @@ private:
     void load_installed();
     bool save_state() const;
     std::string dir(const char* sub) const { return cfg_.home + "/" + sub; }
-    std::string picture_dir(const Model& m) const { return dir("pictures/") + m.content(); }
+    std::string picture_dir(const Model& m) const { return dir("pictures/") + m.pictures_id(); }
     std::string unfit(const Model& m) const;
     Installed* installed(const std::string& key);
     const Model* offered(const std::string& key, const Source** src) const;

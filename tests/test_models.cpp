@@ -173,6 +173,9 @@ struct World {
         cfg.car.umount = {t.dir + "/umount"};
         cfg.car.restart = {t.dir + "/sv"};
         cfg.car.gear = {t.dir + "/lv"};
+        cfg.car.status = {"cat", car + "/status"};
+        write_file(car + "/status", "run: apviz");
+        cfg.prefetch = 0;
         cfg.car.start_ms = 800;
         cfg.car.settle_ms = 200;
     }
@@ -298,7 +301,17 @@ void test_manager() {
         write_file(w.car + "/dead", "");
         m.use(key);
         CHECK(settled(m) && w.scene() == "own" && m.snapshot().message_bad);
+        // The screen goes off right after the switch: it waits, however long that is.
+        write_file(w.car + "/status", "run: apviz: (pid 1) 9s, normally down, paused");
+        m.use(key);
+        ::usleep(2800000);
+        CHECK(!m.idle() && m.snapshot().job.text.find("屏幕") != std::string::npos);
         ::unlink((w.car + "/dead").c_str());
+        write_file(w.car + "/status", "run: apviz");
+        CHECK(std::system((w.t.dir + "/sv").c_str()) == 0);
+        CHECK(settled(m) && w.scene() == "ok" && !m.snapshot().message_bad);
+        m.use_factory();
+        CHECK(settled(m) && w.scene() == "own");
         write_file(w.car + "/no-mount", "");
         m.use(key);
         CHECK(settled(m) && w.scene() == "own" && m.snapshot().message_bad && m.snapshot().factory_active);
@@ -496,10 +509,13 @@ void test_page(const std::string& pics, const std::string& shots) {
                      {"b", "https://gitlab.com/group/sub/cars", "group/sub/cars", "不是可用的模型仓库（没有 apviz.json）", false, true, true, 0},
                      {"c", "https://github.com/x/y", "x/y @dev", "已停用", false, false, false, 0}};
         const auto shot = [&](const char* name) {
-            p.draw(size.first, size.second, s);
+            for (int i = 0; i < 300 && (p.draw(size.first, size.second, s), p.moving()); ++i) ::usleep(5000);
             CHECK(!p.draw(size.first, size.second, s)); // nothing new
             for (const auto& b : p.boxes()) CHECK(b.rect.x >= 0 && b.rect.y >= 0 && b.rect.right() <= size.first + 1 && b.rect.bottom() <= size.second + 1 + (b.id == Page::Hit::Card ? 1000 : 0));
-            save(shots, at + name, p.canvas());
+            carplay::Canvas all = p.canvas();
+            carplay::RectF to;
+            if (const auto pic = p.overlay(to)) draw_picture(all, *pic, to, 0, to);
+            save(shots, at + name, all);
         };
         const auto tap = [&](Page::Hit id, const std::string& arg = "") {
             p.draw(size.first, size.second, s);
@@ -536,27 +552,53 @@ void test_page(const std::string& pics, const std::string& shots) {
             const float y = size.second * 0.3f;
             p.touch(cx, y, true);
             for (int i = 1; i < 12; ++i) { ::usleep(4000); p.touch(cx + i * 14.0f, y, true); }
-            CHECK(p.draw(size.first, size.second, s));
+            CHECK(!p.draw(size.first, size.second, s)); // only the picture on top changes
             for (int i = 12; i < 18; ++i) { ::usleep(4000); p.touch(cx + i * 14.0f, y, true); }
-            p.touch(cx + 160, y, false);
+            p.touch(cx + 17 * 14, y, false);
             CHECK(p.moving());
             int n = 0;
             for (; p.moving() && n < 1000; ++n) { p.draw(size.first, size.second, s); ::usleep(8000); }
             CHECK(n > 5 && n < 1000);
-            const uint64_t t0 = carplay::now_us();
+            // Turning: right pictures, the right way round, and never waiting for one.
+            carplay::RectF to;
+            const auto shown = [&] {
+                for (int i = 0; i < 300 && (p.draw(size.first, size.second, s), p.moving()); ++i) ::usleep(5000);
+                const auto pic = p.overlay(to);
+                CHECK(pic && pic->ok() && to.w > 100);
+                for (size_t i = 0; i < f1.size(); ++i) if (load_jpeg(f1[i], 4096, 4096).rgb == pic->rgb) return static_cast<int>(i);
+                return -1;
+            };
+            const int from = shown(), count = static_cast<int>(f1.size());
+            uint64_t worst = 0;
+            const float px = 52 * std::clamp(std::min(size.first / 1180.0f, size.second / 1040.0f), 0.5f, 1.25f); // 10 degrees
             p.touch(cx, y, true);
-            for (int i = 1; i <= 20; ++i) { p.touch(cx + i * 40.0f * (i % 2 ? 1 : -1), y, true); p.draw(size.first, size.second, s); }
-            std::printf("%s picture while turning: %.1f ms\n", at.c_str(), static_cast<double>(carplay::now_us() - t0) / 20000);
+            p.touch(cx + 20, y, true);
+            for (int i = 1; i <= 9; ++i) {
+                p.touch(cx + 20 + px * i, y, true);
+                const uint64_t t0 = carplay::now_us();
+                p.draw(size.first, size.second, s);
+                worst = std::max(worst, carplay::now_us() - t0);
+                ::usleep(15000);
+            }
+            ::usleep(100000);
+            p.touch(cx + 20 + px * 9, y, false);
+            const int moved = (from - shown() + count) % count; // to the right: back through the pictures
+            CHECK(std::abs(moved * 360 / count - 92) <= 8);
+            std::printf("%s 90 degrees = %.0f pixels, longest wait %.1f ms\n", at.c_str(), px * 9, static_cast<double>(worst) / 1000);
             p.cancel();
             CHECK(tap(H::Shot, "0"));
             shot("shot");
+            s.models[0].pictures = false; s.models[0].have = 23; s.models[0].total = 78; ++s.version;
+            CHECK(tap(H::Shot, "-1"));
+            shot("loading");
+            s.models[0].pictures = true; ++s.version;
         }
         s.job = {Job::Kind::Switch, "a/1", "正在生成模型包", 0.4};
-        s.version = 2;
+        ++s.version;
         shot("busy");
         CHECK(!tap(H::Factory));
         s.job = {Job::Kind::Download, "a/2", "正在下载　3.2 MB / 9.5 MB", 0.34};
-        s.version = 3;
+        ++s.version;
         shot("busy-switched");
         s.job = {};
         ++s.version;

@@ -125,10 +125,12 @@ public:
             "void main() { uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5); gl_Position = vec4(a_pos, 0.0, 1.0); }\n",
             "precision mediump float; uniform sampler2D tex; varying vec2 uv;\n"
             "void main() { gl_FragColor = vec4(texture2D(tex, uv).rgb, 1.0); }\n");
-        glGenTextures(1, &tex_);
-        glBindTexture(GL_TEXTURE_2D, tex_);
-        for (const GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, p, GL_LINEAR);
-        for (const GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, p, GL_CLAMP_TO_EDGE);
+        for (GLuint* t : {&tex_, &over_tex_}) {
+            glGenTextures(1, t);
+            glBindTexture(GL_TEXTURE_2D, *t);
+            for (const GLenum p : {GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER}) glTexParameteri(GL_TEXTURE_2D, p, GL_LINEAR);
+            for (const GLenum p : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T}) glTexParameteri(GL_TEXTURE_2D, p, GL_CLAMP_TO_EDGE);
+        }
         return prog_ != 0;
     }
     bool attach(Window w) {
@@ -144,7 +146,7 @@ public:
         eglDestroySurface(dpy_, surf_);
         surf_ = EGL_NO_SURFACE;
     }
-    void draw(const carplay::Canvas& c, bool changed, int w, int h) {
+    void draw(const carplay::Canvas& c, bool changed, int w, int h, const std::shared_ptr<const Picture>& over, const carplay::RectF& to) {
         if (surf_ == EGL_NO_SURFACE || c.width() <= 0) return;
         glBindTexture(GL_TEXTURE_2D, tex_);
         if (changed || fresh_) {
@@ -157,6 +159,19 @@ public:
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        if (over && over->ok()) {
+            glBindTexture(GL_TEXTURE_2D, over_tex_);
+            if (over != over_) {
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                if (over_ && over_->w == over->w && over_->h == over->h) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, over->w, over->h, GL_RGB, GL_UNSIGNED_BYTE, over->rgb.data());
+                else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, over->w, over->h, 0, GL_RGB, GL_UNSIGNED_BYTE, over->rgb.data());
+                over_ = over;
+            }
+            const float k = std::min(to.w / over->w, to.h / over->h); // whole, centred
+            const int vw = static_cast<int>(over->w * k), vh = static_cast<int>(over->h * k);
+            glViewport(static_cast<int>(to.cx() - vw / 2.0f), h - static_cast<int>(to.cy() + vh / 2.0f), vw, vh);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
         eglSwapBuffers(dpy_, surf_);
     }
     void close() {
@@ -177,7 +192,8 @@ private:
     EGLConfig cfg_ = nullptr;
     EGLSurface idle_ = EGL_NO_SURFACE, surf_ = EGL_NO_SURFACE;
     EGLContext ctx_ = EGL_NO_CONTEXT;
-    GLuint prog_ = 0, tex_ = 0;
+    GLuint prog_ = 0, tex_ = 0, over_tex_ = 0;
+    std::shared_ptr<const Picture> over_; // is in over_tex_
     bool fresh_ = true;
 };
 
@@ -252,6 +268,7 @@ bool run_window(const WindowConfig& cfg, const WindowHooks& hooks, const std::at
     Geometry geo;
     uint64_t draw_until = 0, next_geo = 0;
     bool awake = false; // it may be on screen
+    std::shared_ptr<const Picture> last_over;
     uint64_t asleep_at = 0;
 
     const auto close_window = [&] {
@@ -392,7 +409,10 @@ bool run_window(const WindowConfig& cfg, const WindowHooks& hooks, const std::at
         if (awake) {
             bool changed = false;
             const carplay::Canvas& c = hooks.paint(win_w, win_h, changed);
-            if (changed || moving) gl.draw(c, changed, win_w, win_h);
+            carplay::RectF to;
+            const auto over = hooks.overlay(to);
+            if (changed || moving || over != last_over) gl.draw(c, changed, win_w, win_h, over, to);
+            last_over = over;
             moving = moving || hooks.moving();
         }
 

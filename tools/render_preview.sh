@@ -3,7 +3,7 @@
 # Pictures of the Model 3 ego in that package: spin_00.jpg... all around it, and one per state in shots/.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-ZIP=$(realpath "$1"); OUT=$2; N=${3:-36}
+ZIP=$(realpath "$1"); OUT=$2; N=${3:-72}
 GODOT=${GODOT:-/root/code/Model/godot} # the car's /usr/bin/godot
 T=$(mktemp -d); XPID=
 trap '[ -z "$XPID" ] || kill $XPID; rm -rf "$T"' EXIT
@@ -25,7 +25,7 @@ x.XSync(d, 0)
 PY
 SPIN=$(for i in $(seq 0 $((N - 1))); do printf 'spin_%02d:%s:,' "$i" "$((i * 360 / N + 35))"; done)
 SHOTS="shot_lights:40:lights,shot_brake:215:brake,shot_turn:145:left,shot_reverse:200:reverse,shot_doors:35:doors,shot_flaps:215:hood+trunk"
-timeout 280 "$GODOT" --main-pack "$ZIP" --video-driver GLES2 --audio-driver Dummy --resolution 1920x1200 \
+timeout 400 "$GODOT" --main-pack "$ZIP" --video-driver GLES2 --audio-driver Dummy --resolution 1920x1200 \
     -s "$HERE/render_preview.gd" --out "$T" --jobs "$SPIN$SHOTS" > "$T/log" 2>&1 || { tail -20 "$T/log"; exit 1; }
 grep RENDERED "$T/log"
 mkdir -p "$OUT"

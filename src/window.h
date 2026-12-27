@@ -1,5 +1,7 @@
 #pragma once
 
+#include "picture.h"
+
 #include "ui/canvas.h"
 
 #include <atomic>
@@ -22,6 +24,8 @@ struct WindowHooks {
     // One finger, window pixels. `down` false = lifted; cancel = the gesture does not count.
     std::function<void(float x, float y, bool down)> touch;
     std::function<void()> cancel;
+    // A picture on top of what paint() gave, drawn by the GPU: it can change without painting all the rest.
+    std::function<std::shared_ptr<const Picture>(carplay::RectF& to)> overlay;
     std::function<bool()> moving; // the picture goes on changing by itself
 };
 

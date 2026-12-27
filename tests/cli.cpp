@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
         if (k == "package") c.car.package = v;
         else if (k == "factory") c.car.factory_dir = v;
         else if (k == "log") c.car.log_dir = v;
-        else if (k == "sv") c.car.restart = {v};
+        else if (k == "sv") { if (v != "real") c.car.restart = {v}, c.car.status = {}; }
         else if (k == "gear") c.car.gear = {"echo", v};
         else if (k == "builtin") c.builtin = v;
         else return 2;
