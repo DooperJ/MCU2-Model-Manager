@@ -55,6 +55,7 @@ struct Snapshot {
     uint64_t message_id = 0;
     bool factory_active = true, foreign = false; // foreign = something was mounted by hand
     bool fullscreen = false;
+    Fullscreen fullscreen_kind = Fullscreen::Unknown;
     Vehicle vehicle;
 };
 
@@ -134,6 +135,7 @@ private:
     std::string base_sha_;
     bool car_ready_ = false, covered_ = false;
     bool fullscreen_ = false;
+    Fullscreen fullscreen_kind_ = Fullscreen::Unknown;
     Vehicle vehicle_;
     uint64_t checked_at_ = 0;
     std::atomic<uint64_t> version_{0};

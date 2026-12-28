@@ -537,14 +537,17 @@ void Page::draw_settings() {
     const float s = k_, m = 40 * s, width = w_ - 2 * m, top = 120 * s, rh = 124 * s;
     scroll_max_ = 0;
     scroll_ = 0;
-    const RectF r{m, top, width, rh};
+    const bool by_hand = s_.fullscreen_kind == Fullscreen::ByHand, no = s_.fullscreen_kind == Fullscreen::Unsupported;
+    const RectF r{m, top, width, by_hand ? rh + 40 * s : rh};
     canvas_.round_rect(r, 26 * s, pressed(Hit::Fullscreen) ? kTilePressed : kTile);
     const RectF sw{r.right() - 30 * s - 96 * s, r.cy() - 27 * s, 96 * s, 54 * s};
-    toggle(canvas_, sw, s_.fullscreen);
+    toggle(canvas_, sw, s_.fullscreen && !no);
     const float tx = r.x + 32 * s, maxw = sw.x - 28 * s - tx;
-    canvas_.text(font_, font_.fit("全屏 UI", 29 * s, maxw, true), tx, r.y + 52 * s, 29 * s, kText, true);
-    canvas_.text(font_, font_.fit("开启后可拖动左侧栏展开全屏，挂挡行驶时自动回到左侧", 23 * s, maxw), tx, r.y + 92 * s, 23 * s, kTextDim);
-    box(r, Hit::Fullscreen);
+    canvas_.text(font_, font_.fit("全屏 UI", 29 * s, maxw, true), tx, r.y + 52 * s, 29 * s, no ? kTextOff : kText, true);
+    const char* what = no ? "还没有适配车机当前的系统版本" : by_hand ? "开启后可拖动左侧栏展开全屏" : "开启后可拖动左侧栏展开全屏，挂挡行驶时自动回到左侧";
+    canvas_.text(font_, font_.fit(what, 23 * s, maxw), tx, r.y + 92 * s, 23 * s, no ? kAmber : kTextDim);
+    if (by_hand) canvas_.text(font_, font_.fit("当前系统版本不会自动展开，需要手动拖动", 23 * s, maxw), tx, r.y + 130 * s, 23 * s, kAmber);
+    if (!no) box(r, Hit::Fullscreen);
     header("车辆模型", false);
 }
 

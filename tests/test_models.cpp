@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <elf.h>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -635,9 +637,128 @@ void test_page(const std::string& pics, const std::string& shots) {
         s.fullscreen = true; ++s.version;
         shot("settings-on");
         CHECK(tap(H::Fullscreen) && last == "fs off");
+        s.fullscreen_kind = Fullscreen::ByHand; ++s.version;
+        shot("settings-by-hand");
+        CHECK(tap(H::Fullscreen) && last == "fs off");
+        s.fullscreen_kind = Fullscreen::Unsupported; ++s.version;
+        shot("settings-unsupported");
+        last.clear();
+        CHECK(!tap(H::Fullscreen) && last.empty());
+        s.fullscreen_kind = Fullscreen::Opens; ++s.version;
+        shot("settings-on");
         s.models.clear(); // its repository was removed while the page is open
         CHECK(tap(H::TabModels));
     }
+}
+
+// A library with just what is looked at: the two functions as one of the car's versions has them.
+struct FakeLibrary {
+    static constexpr uint64_t kFn[2] = {0x400, 0x500}, kPlt = 0x600, kData = 0x10000, kGot = kData + 0x800;
+    std::vector<uint8_t> b = std::vector<uint8_t>(0x1000);
+    template <class T> void put(uint64_t at, const T& v) { std::memcpy(b.data() + at, &v, sizeof(v)); }
+    void code(uint64_t at, std::initializer_list<int> c) { for (const int x : c) b[at++] = static_cast<uint8_t>(x); }
+    void rel(uint64_t at, uint64_t next, uint64_t to) { put(at, static_cast<int32_t>(static_cast<int64_t>(to - next))); }
+
+    explicit FakeLibrary(bool newer, const std::string& called = "_ZN15ConfigBoolValue5valueEv") {
+        Elf64_Ehdr eh{};
+        std::memcpy(eh.e_ident, ELFMAG, SELFMAG);
+        eh.e_ident[EI_CLASS] = ELFCLASS64;
+        eh.e_machine = EM_X86_64;
+        eh.e_phoff = 0x40; eh.e_phnum = 2;
+        eh.e_shoff = 0x100; eh.e_shnum = 4;
+        put(0, eh);
+        Elf64_Phdr ph{};
+        ph.p_type = PT_LOAD; ph.p_flags = PF_R | PF_X; ph.p_filesz = ph.p_memsz = b.size();
+        put(0x40, ph);
+        ph.p_flags = PF_R | PF_W; ph.p_vaddr = kData; ph.p_filesz = 0; ph.p_memsz = 0x1000;
+        put(0x40 + sizeof(ph), ph);
+        std::string str(1, '\0');
+        const auto name = [&](const std::string& n) { const auto at = str.size(); str += n + '\0'; return static_cast<uint32_t>(at); };
+        Elf64_Sym sym[4]{};
+        sym[1].st_name = name("_ZN12VehicleUtils28supportsExtendedAutopilotVizEv"); sym[1].st_value = kFn[0]; sym[1].st_size = 0x80;
+        sym[2].st_name = name("_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv"); sym[2].st_value = kFn[1]; sym[2].st_size = 0x80;
+        sym[3].st_name = name(called);
+        put(0x700, sym);
+        std::memcpy(b.data() + 0x800, str.data(), str.size());
+        put(0xa00, Elf64_Rela{kGot, ELF64_R_INFO(3, 7), 0});
+        Elf64_Shdr sh{};
+        sh.sh_type = SHT_DYNSYM; sh.sh_offset = 0x700; sh.sh_size = sizeof(sym); sh.sh_link = 2;
+        put(0x100 + 1 * sizeof(sh), sh);
+        sh = {}; sh.sh_type = SHT_STRTAB; sh.sh_offset = 0x800; sh.sh_size = str.size();
+        put(0x100 + 2 * sizeof(sh), sh);
+        sh = {}; sh.sh_type = SHT_RELA; sh.sh_offset = 0xa00; sh.sh_size = sizeof(Elf64_Rela); sh.sh_link = 1;
+        put(0x100 + 3 * sizeof(sh), sh);
+        code(kPlt, {0xff, 0x25});
+        rel(kPlt + 2, kPlt + 6, kGot);
+        for (int i = 0; i < 2; ++i) {
+            const uint64_t f = kFn[i] + 0x10 + static_cast<uint64_t>(i) * 7, set = kData + 0x100 + static_cast<uint64_t>(i) * 0x40;
+            if (newer) {
+                code(f, {0x80, 0x3d, 0, 0, 0, 0, 0, 0x74, 0x20, 0x0f, 0xb6, 0x05, 0, 0, 0, 0, 0x84, 0xc0});
+                rel(f + 2, f + 7, set + 0x29);
+                rel(f + 12, f + 16, set + 0x38);
+            } else {
+                code(f, {0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x84, 0xc0});
+                rel(f + 3, f + 7, set);
+                rel(f + 8, f + 12, kPlt);
+            }
+        }
+    }
+    FullscreenSwitches find() const { return find_fullscreen_switches(b.data(), b.size()); }
+};
+
+void test_fullscreen_versions() {
+    const FakeLibrary newer(true), older(false);
+    const uint64_t set = FakeLibrary::kData + 0x100;
+    FullscreenSwitches n = newer.find(), o = older.find();
+    CHECK(n.kind == Fullscreen::Opens && n.slots[0].init == set + 0x29 && n.slots[0].value == set + 0x38 && n.slots[1].init == set + 0x69 && n.slots[1].value == set + 0x78);
+    CHECK(o.kind == Fullscreen::ByHand && o.slots[0].value == set && o.slots[1].value == set + 0x40);
+
+    // Anything else is left alone.
+    CHECK(FakeLibrary(false, "_ZN14ConfigIntValue5valueEv").find().kind == Fullscreen::Unsupported);
+    FakeLibrary x(false);
+    x.b[FakeLibrary::kFn[1] + 0x17] ^= 1; // only one of the two is as known
+    CHECK(x.find().kind == Fullscreen::Unsupported);
+    x = FakeLibrary(false);
+    std::memcpy(x.b.data() + FakeLibrary::kFn[0] + 0x40, x.b.data() + FakeLibrary::kFn[0] + 0x10, 14);
+    x.rel(FakeLibrary::kFn[0] + 0x43, FakeLibrary::kFn[0] + 0x47, set + 0x80);
+    x.rel(FakeLibrary::kFn[0] + 0x48, FakeLibrary::kFn[0] + 0x4c, FakeLibrary::kPlt);
+    CHECK(x.find().kind == Fullscreen::Unsupported); // which of the two settings would it be?
+    x = FakeLibrary(false);
+    x.rel(FakeLibrary::kFn[0] + 0x13, FakeLibrary::kFn[0] + 0x17, 0x10); // not in memory that can be written
+    CHECK(x.find().kind == Fullscreen::Unsupported);
+    CHECK(find_fullscreen_switches(nullptr, 0).kind == Fullscreen::Unsupported);
+    for (const auto* lib : {&newer, &older}) for (size_t len = 0; len < lib->b.size(); len += 37) { // cut off anywhere
+        const std::vector<uint8_t> part(lib->b.begin(), lib->b.begin() + static_cast<long>(len));
+        find_fullscreen_switches(part.data(), part.size());
+    }
+
+    // Writing, in this very process.
+    alignas(8) static uint8_t mem[0x80];
+    const uint64_t base = reinterpret_cast<uint64_t>(mem);
+    const auto settings = [&] {
+        std::memset(mem, 0, sizeof(mem));
+        for (const int at : {0, 0x40}) mem[at + 0x08] = mem[at + 0x18] = 1;
+    };
+    o.slots[0].value = 0; o.slots[1].value = 0x40;
+    settings();
+    uint8_t before[sizeof(mem)];
+    std::memcpy(before, mem, sizeof(mem));
+    CHECK(write_fullscreen_switches(::getpid(), base, o, true) && mem[0] == 1 && mem[0x40] == 1);
+    mem[0] = mem[0x40] = 0;
+    CHECK(std::memcmp(before, mem, sizeof(mem)) == 0); // and nothing else
+    mem[0] = mem[0x40] = 1;
+    CHECK(write_fullscreen_switches(::getpid(), base, o, false) && std::memcmp(before, mem, sizeof(mem)) == 0);
+    for (const int at : {0x00, 0x48, 0x58, 0x64}) { // not such a setting, or looked up elsewhere: neither is written
+        settings();
+        mem[at] = 4;
+        std::memcpy(before, mem, sizeof(mem));
+        CHECK(!write_fullscreen_switches(::getpid(), base, o, true) && std::memcmp(before, mem, sizeof(mem)) == 0);
+    }
+    n.slots[0] = {0x29, 0x38}; n.slots[1] = {0x69, 0x78};
+    std::memset(mem, 0, sizeof(mem));
+    CHECK(write_fullscreen_switches(::getpid(), base, n, true) && mem[0x29] && mem[0x38] && mem[0x69] && mem[0x78]);
+    CHECK(write_fullscreen_switches(::getpid(), base, n, false) && mem[0x29] && !mem[0x38] && mem[0x69] && !mem[0x78]);
+    CHECK(!write_fullscreen_switches(::getpid(), base, {}, true));
 }
 
 void test_fullscreen() {
@@ -700,14 +821,63 @@ void test_fullscreen() {
         Manager m(make_cfg());
         CHECK(!m.snapshot().fullscreen);
     }
+
+    // The older version: allowed in the same way, but never asked to open or close.
+    write_file(log_f, "");
+    unlocked = -1;
+    {
+        ManagerConfig cfg = make_cfg();
+        cfg.car.hook_kind = Fullscreen::ByHand;
+        Manager m(cfg);
+        m.start();
+        CHECK(wait_for([&] { return unlocked.load() == 0 && m.snapshot().fullscreen_kind == Fullscreen::ByHand; }));
+        m.set_fullscreen(true);
+        CHECK(wait_for([&] { return unlocked.load() == 1; }) && m.snapshot().fullscreen);
+        m.set_fullscreen(false);
+        CHECK(wait_for([&] { return unlocked.load() == 0; }) && !m.snapshot().fullscreen);
+        m.stop();
+        CHECK(read_file(log_f).empty());
+    }
+    // It did not work: the switch does not claim that it did.
+    {
+        ManagerConfig cfg = make_cfg();
+        cfg.car.unlock_hook = [](bool on) { return !on; };
+        Manager m(cfg);
+        m.start();
+        m.set_fullscreen(true);
+        CHECK(wait_for([&] { return m.snapshot().message_bad && !m.snapshot().fullscreen; }));
+        m.stop();
+        CHECK(read_file(log_f).empty());
+    }
+    // Neither version.
+    unlocked = -1;
+    {
+        ManagerConfig cfg = make_cfg();
+        cfg.car.hook_kind = Fullscreen::Unsupported;
+        Manager m(cfg);
+        m.start();
+        CHECK(wait_for([&] { return m.snapshot().fullscreen_kind == Fullscreen::Unsupported; }));
+        m.set_fullscreen(true);
+        ::usleep(100000);
+        CHECK(!m.snapshot().fullscreen && unlocked.load() == -1);
+        m.stop();
+    }
 }
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
+    if (what == "library" && argc > 2) { // test_models library <a car's libQtCarGUI.so>: what would the app make of it?
+        const std::string f = read_file(argv[2], 512u << 20);
+        const FullscreenSwitches t = find_fullscreen_switches(reinterpret_cast<const uint8_t*>(f.data()), f.size());
+        std::printf("%s", t.kind == Fullscreen::Opens ? "opens by itself" : t.kind == Fullscreen::ByHand ? "by hand" : "unsupported");
+        for (const auto& sl : t.slots) std::printf(" 0x%llx/0x%llx", static_cast<unsigned long long>(sl.init), static_cast<unsigned long long>(sl.value));
+        std::printf("\n");
+        return t.kind == Fullscreen::Unsupported;
+    }
     if (what.empty() || what == "parts") test_parts();
     if (what.empty() || what == "zip") test_zip();
-    if (what.empty() || what == "manager") { test_manager(); test_sources(); test_fullscreen(); }
+    if (what.empty() || what == "manager") { test_manager(); test_sources(); test_fullscreen_versions(); test_fullscreen(); }
     if (what.empty() || what == "page") test_page(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "");
     std::printf("PASSED %s\n", what.c_str());
 }

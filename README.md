@@ -50,6 +50,7 @@
   - 切换中途断电或进程被杀，下次启动自动恢复原厂。
 - **全屏 UI 开关（免重启 `QtCar`）**：
   - 在“设置”页开启 **全屏 UI** 后，动态按符号特征解锁 `QtCar` 运行态全屏限制（不修改任何文件、无需重启 `QtCar`、零黑屏），左侧栏边缘会出现原生拖动条，可自由展开 `1920×1100` 全屏模型界面；
+  - 固件 `2025.45` 不会自动展开，需要自己拖动左侧栏，开关下面会有提示；其他未适配的固件上开关不可用；
   - 挂挡行驶时车机原生自动缩回左侧栏，停车或关闭应用后原生自动恢复；关闭开关即可立即收回并还原原厂状态。
 
 ## 安装
@@ -147,6 +148,8 @@ ctest --test-dir build -j4
 ssh root@<车机地址> sh -s < deploy/probe.sh
 # 运行日志
 ssh root@<车机地址> 'tail -n 50 /run/thirdparty/apviz-models/log'
+# 看某个固件的全屏 UI 能否识别（参数是车机上的 /usr/tesla/UI/lib/libQtCarGUI.so）
+./build/test_models library <libQtCarGUI.so>
 ```
 
 ## English Summary

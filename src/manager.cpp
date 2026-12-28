@@ -131,7 +131,7 @@ void Manager::dismiss_message() {
 void Manager::set_fullscreen(bool on) {
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (fullscreen_ == on) return;
+        if (fullscreen_ == on || fullscreen_kind_ == Fullscreen::Unsupported) return;
         fullscreen_ = on;
         save_state();
         touch();
@@ -165,18 +165,34 @@ void Manager::watch() {
             refresh = fullscreen_refresh_;
             fullscreen_refresh_ = false;
         }
+        const Fullscreen kind = car_.fullscreen_kind();
         bool fs_on = false;
         {
             std::lock_guard<std::mutex> lk(mu_);
             fs_on = fullscreen_;
+            if (fullscreen_kind_ != kind) {
+                fullscreen_kind_ = kind;
+                touch();
+            }
         }
+        if (kind == Fullscreen::Unsupported) continue;
+        const bool opens = kind == Fullscreen::Opens; // the other version has nothing that could be asked to
         if (req >= 0) {
             const bool on = req == 1;
             if (on) {
-                car_.set_fullscreen_unlock(true);
-                car_.set_fullscreen(true);
+                if (!car_.set_fullscreen_unlock(true)) {
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        fullscreen_ = false;
+                        save_state();
+                    }
+                    say("没能开启全屏 UI，请稍后再试", true);
+                    continue;
+                }
+                if (opens) car_.set_fullscreen(true);
+                else LOGI(kTag, "allowed; it does not open by itself in this version, the user has to drag it");
             } else {
-                car_.set_fullscreen(false);
+                if (opens) car_.set_fullscreen(false);
                 car_.set_fullscreen_unlock(false);
             }
         } else if (refresh) {
@@ -414,6 +430,7 @@ void Manager::touch() {
     s.factory_active = !covered_;
     s.foreign = covered_ && active_key_.empty();
     s.fullscreen = fullscreen_;
+    s.fullscreen_kind = fullscreen_kind_;
     s.vehicle = vehicle_;
     s.version = ++version_;
     shown_ = std::move(s);

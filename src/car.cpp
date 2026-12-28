@@ -116,54 +116,125 @@ bool Car::set_fullscreen(bool on) const {
 }
 
 namespace {
-uint64_t elf_vaddr_to_off(const uint8_t* base, const Elf64_Ehdr* eh, uint64_t va) {
-    const auto* ph = reinterpret_cast<const Elf64_Phdr*>(base + eh->e_phoff);
-    for (int i = 0; i < eh->e_phnum; ++i) {
-        if (ph[i].p_type == PT_LOAD && va >= ph[i].p_vaddr && va < ph[i].p_vaddr + ph[i].p_filesz)
-            return ph[i].p_offset + (va - ph[i].p_vaddr);
-    }
-    return ~0ull;
-}
-
-// Locates the static (initialized, cached_value) bytes in a ConfigBoolValue-backed VehicleUtils function.
-bool find_static_bool_cache(const uint8_t* base, size_t sz, const char* sym_name, uint64_t& init_va, uint64_t& val_va) {
-    const auto* eh = reinterpret_cast<const Elf64_Ehdr*>(base);
-    if (sz < sizeof(Elf64_Ehdr) || eh->e_shoff + eh->e_shnum * sizeof(Elf64_Shdr) > sz) return false;
-    const auto* sh = reinterpret_cast<const Elf64_Shdr*>(base + eh->e_shoff);
-    const Elf64_Sym* dynsym = nullptr;
-    size_t dynsym_cnt = 0;
-    const char* dynstr = nullptr;
-    for (int i = 0; i < eh->e_shnum; ++i) {
-        if (sh[i].sh_type == SHT_DYNSYM && sh[i].sh_link < eh->e_shnum) {
-            dynsym = reinterpret_cast<const Elf64_Sym*>(base + sh[i].sh_offset);
-            dynsym_cnt = sh[i].sh_size / sizeof(Elf64_Sym);
-            dynstr = reinterpret_cast<const char*>(base + sh[sh[i].sh_link].sh_offset);
+// The parts of a 64-bit library file that are needed here. Every read is checked against the file's size.
+class Library {
+public:
+    Library(const uint8_t* base, size_t size) : base_(base), size_(size) {
+        const auto* eh = at<Elf64_Ehdr>(0);
+        if (!eh || std::memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_machine != EM_X86_64) return;
+        ph_ = at<Elf64_Phdr>(eh->e_phoff, eh->e_phnum);
+        sh_ = at<Elf64_Shdr>(eh->e_shoff, eh->e_shnum);
+        if (!ph_ || !sh_) return;
+        phnum_ = eh->e_phnum;
+        shnum_ = eh->e_shnum;
+        for (size_t i = 0; i < shnum_; ++i) {
+            if (sh_[i].sh_type != SHT_DYNSYM || sh_[i].sh_link >= shnum_) continue;
+            const Elf64_Shdr& str = sh_[sh_[i].sh_link];
+            sym_count_ = sh_[i].sh_size / sizeof(Elf64_Sym);
+            sym_ = at<Elf64_Sym>(sh_[i].sh_offset, sym_count_);
+            str_ = at<char>(str.sh_offset, str.sh_size);
+            str_size_ = str.sh_size;
             break;
         }
     }
-    if (!dynsym || !dynstr) return false;
-    for (size_t i = 0; i < dynsym_cnt; ++i) {
-        if (std::strcmp(dynstr + dynsym[i].st_name, sym_name) != 0 || !dynsym[i].st_value || dynsym[i].st_size < 32) continue;
-        const uint64_t fn_va = dynsym[i].st_value, fn_sz = dynsym[i].st_size;
-        const uint64_t off = elf_vaddr_to_off(base, eh, fn_va);
-        if (off == ~0ull || off + fn_sz > sz) return false;
-        const uint8_t* code = base + off;
-        for (uint64_t k = 0; k + 18 <= fn_sz; ++k) {
-            if (code[k] == 0x80 && code[k + 1] == 0x3d && code[k + 6] == 0x00 &&
-                code[k + 7] == 0x74 &&
-                code[k + 9] == 0x0f && code[k + 10] == 0xb6 && code[k + 11] == 0x05 &&
-                code[k + 16] == 0x84 && code[k + 17] == 0xc0) {
-                int32_t d1 = 0, d2 = 0;
-                std::memcpy(&d1, code + k + 2, 4);
-                std::memcpy(&d2, code + k + 12, 4);
-                init_va = fn_va + k + 7 + d1;
-                val_va = fn_va + k + 16 + d2;
-                return true;
+    bool ok() const { return sym_ && str_; }
+
+    const uint8_t* code(uint64_t va, uint64_t len) const {
+        for (size_t i = 0; i < phnum_; ++i) {
+            if (ph_[i].p_type == PT_LOAD && va >= ph_[i].p_vaddr && len <= ph_[i].p_filesz && va - ph_[i].p_vaddr <= ph_[i].p_filesz - len)
+                return at<uint8_t>(ph_[i].p_offset + (va - ph_[i].p_vaddr), len);
+        }
+        return nullptr;
+    }
+    bool writable(uint64_t va, uint64_t len) const {
+        for (size_t i = 0; i < phnum_; ++i) {
+            if (ph_[i].p_type == PT_LOAD && (ph_[i].p_flags & PF_W) && va >= ph_[i].p_vaddr && len <= ph_[i].p_memsz && va - ph_[i].p_vaddr <= ph_[i].p_memsz - len) return true;
+        }
+        return false;
+    }
+    const Elf64_Sym* function(const char* name) const {
+        for (size_t i = 0; i < sym_count_; ++i) if (sym_[i].st_value && named(sym_[i], name)) return &sym_[i];
+        return nullptr;
+    }
+    // Does this address hold the jump to a function of another library?
+    bool jumps_to(uint64_t va, const char* name) const {
+        const uint8_t* p = code(va, 6);
+        if (!p || p[0] != 0xff || p[1] != 0x25) return false; // jmp *slot(%rip)
+        const uint64_t slot = relative(va + 6, p + 2);
+        for (size_t i = 0; i < shnum_; ++i) {
+            if (sh_[i].sh_type != SHT_RELA) continue;
+            const size_t n = sh_[i].sh_size / sizeof(Elf64_Rela);
+            const auto* r = at<Elf64_Rela>(sh_[i].sh_offset, n);
+            for (size_t k = 0; r && k < n; ++k) {
+                if (r[k].r_offset != slot) continue;
+                const uint64_t sym = ELF64_R_SYM(r[k].r_info);
+                return sym < sym_count_ && named(sym_[sym], name);
             }
         }
         return false;
     }
+    static uint64_t relative(uint64_t next, const uint8_t* d32) {
+        int32_t d = 0;
+        std::memcpy(&d, d32, 4);
+        return next + static_cast<uint64_t>(static_cast<int64_t>(d));
+    }
+
+private:
+    template <class T> const T* at(uint64_t off, uint64_t count = 1) const {
+        if (off > size_ || count > (size_ - off) / sizeof(T)) return nullptr;
+        return reinterpret_cast<const T*>(base_ + off);
+    }
+    bool named(const Elf64_Sym& s, const char* name) const {
+        const size_t n = std::strlen(name) + 1;
+        return s.st_name < str_size_ && n <= str_size_ - s.st_name && std::memcmp(str_ + s.st_name, name, n) == 0;
+    }
+
+    const uint8_t* base_;
+    size_t size_;
+    const Elf64_Phdr* ph_ = nullptr;
+    const Elf64_Shdr* sh_ = nullptr;
+    size_t phnum_ = 0, shnum_ = 0, sym_count_ = 0, str_size_ = 0;
+    const Elf64_Sym* sym_ = nullptr;
+    const char* str_ = nullptr;
+};
+
+// 2026.26: reading the setting is compiled into the function, which keeps "was read" and the result:
+//   cmpb $0,init(%rip); je; movzbl value(%rip),%eax; test %al,%al
+bool find_cached(const Library& lib, const Elf64_Sym& fn, FullscreenSwitches::Slot& slot) {
+    const uint8_t* c = lib.code(fn.st_value, fn.st_size);
+    for (uint64_t k = 0; c && k + 18 <= fn.st_size; ++k) {
+        if (c[k] != 0x80 || c[k + 1] != 0x3d || c[k + 6] != 0x00 || c[k + 7] != 0x74 || c[k + 9] != 0x0f || c[k + 10] != 0xb6 ||
+            c[k + 11] != 0x05 || c[k + 16] != 0x84 || c[k + 17] != 0xc0) continue;
+        slot.init = Library::relative(fn.st_value + k + 7, c + k + 2);
+        slot.value = Library::relative(fn.st_value + k + 16, c + k + 12);
+        return lib.writable(slot.init, 1) && lib.writable(slot.value, 1);
+    }
     return false;
+}
+
+// 2025.45: asks the setting itself each time, nothing is kept:
+//   lea setting(%rip),%rdi; call ConfigBoolValue::value(); test %al,%al
+constexpr uint64_t kSettingSize = 0x28; // as much of it as is looked at, see plain_setting()
+bool find_setting(const Library& lib, const Elf64_Sym& fn, FullscreenSwitches::Slot& slot) {
+    const uint8_t* c = lib.code(fn.st_value, fn.st_size);
+    int found = 0;
+    for (uint64_t k = 0; c && k + 14 <= fn.st_size; ++k) {
+        if (c[k] != 0x48 || c[k + 1] != 0x8d || c[k + 2] != 0x3d || c[k + 7] != 0xe8 || c[k + 12] != 0x84 || c[k + 13] != 0xc0) continue;
+        if (!lib.jumps_to(Library::relative(fn.st_value + k + 12, c + k + 8), "_ZN15ConfigBoolValue5valueEv")) continue;
+        slot.value = Library::relative(fn.st_value + k + 7, c + k + 3);
+        ++found;
+    }
+    return found == 1 && lib.writable(slot.value, kSettingSize);
+}
+
+// A setting starts with its value and its default, both QVariant (8 bytes of data, then the type; 1 = bool).
+// At 0x24 is where else it may be looked up; 0 = nowhere, only then is the value here the one that counts.
+bool plain_setting(const uint8_t* p) {
+    uint32_t type = 0, fallback = 0, lookup = 0;
+    std::memcpy(&type, p + 0x08, 4);
+    std::memcpy(&fallback, p + 0x18, 4);
+    std::memcpy(&lookup, p + 0x24, 4);
+    return p[0] <= 1 && type == 1 && fallback == 1 && lookup == 0;
 }
 
 pid_t find_qtcar_pid() {
@@ -195,6 +266,15 @@ uint64_t find_lib_base(pid_t pid, const char* substr) {
     return 0;
 }
 
+bool read_proc(pid_t pid, uint64_t addr, uint8_t* to, size_t n) {
+    // Not process_vm_readv: the car's kernel is built without it.
+    const int fd = ::open(("/proc/" + std::to_string(pid) + "/mem").c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const ssize_t got = ::pread(fd, to, n, static_cast<off_t>(addr));
+    ::close(fd);
+    return got == static_cast<ssize_t>(n);
+}
+
 bool write_proc_byte(pid_t pid, uint64_t addr, uint8_t val) {
     const std::string p = "/proc/" + std::to_string(pid) + "/mem";
     const int fd = ::open(p.c_str(), O_RDWR | O_CLOEXEC);
@@ -209,48 +289,75 @@ bool write_proc_byte(pid_t pid, uint64_t addr, uint8_t val) {
 }
 } // namespace
 
-bool Car::set_fullscreen_unlock(bool on) const {
-    if (cfg_.unlock_hook) return cfg_.unlock_hook(on);
-    if (cfg_.qtcar_lib.empty()) return false;
+FullscreenSwitches find_fullscreen_switches(const uint8_t* data, size_t size) {
+    FullscreenSwitches out;
+    const Library lib(data, size);
+    if (!lib.ok()) return out;
+    const Elf64_Sym* fn[2] = {lib.function("_ZN12VehicleUtils28supportsExtendedAutopilotVizEv"),
+                              lib.function("_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv")};
+    if (!fn[0] || !fn[1]) return out;
+    FullscreenSwitches t;
+    if (find_cached(lib, *fn[0], t.slots[0]) && find_cached(lib, *fn[1], t.slots[1])) {
+        t.kind = Fullscreen::Opens;
+        return t;
+    }
+    t = {};
+    if (find_setting(lib, *fn[0], t.slots[0]) && find_setting(lib, *fn[1], t.slots[1])) {
+        t.kind = Fullscreen::ByHand;
+        return t;
+    }
+    return out;
+}
 
+bool write_fullscreen_switches(pid_t pid, uint64_t base, const FullscreenSwitches& found, bool on) {
+    if (found.kind == Fullscreen::ByHand) {
+        for (const auto& sl : found.slots) {
+            uint8_t now[kSettingSize];
+            if (!read_proc(pid, base + sl.value, now, sizeof(now)) || !plain_setting(now)) return false;
+        }
+    } else if (found.kind != Fullscreen::Opens) {
+        return false;
+    }
+    for (const auto& sl : found.slots) {
+        if (found.kind == Fullscreen::Opens && !write_proc_byte(pid, base + sl.init, 1)) return false;
+        if (!write_proc_byte(pid, base + sl.value, on ? 1 : 0)) return false;
+    }
+    return true;
+}
+
+Fullscreen Car::fullscreen_kind() {
+    if (cfg_.unlock_hook) return cfg_.hook_kind;
+    if (switches_.kind != Fullscreen::Unknown) return switches_.kind;
+    const int fd = ::open(cfg_.qtcar_lib.c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat st{};
+    void* map = MAP_FAILED;
+    if (fd >= 0 && ::fstat(fd, &st) == 0 && st.st_size > 0) map = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+    if (fd >= 0) ::close(fd);
+    if (map == MAP_FAILED) {
+        LOGW(kTag, "cannot read %s", cfg_.qtcar_lib.c_str());
+        switches_.kind = Fullscreen::Unsupported;
+        return switches_.kind;
+    }
+    switches_ = find_fullscreen_switches(static_cast<const uint8_t*>(map), static_cast<size_t>(st.st_size));
+    ::munmap(map, static_cast<size_t>(st.st_size));
+    const auto& sl = switches_.slots;
+    if (switches_.kind == Fullscreen::Unsupported) LOGW(kTag, "fullscreen: this car's software is not one of the known ones");
+    else LOGI(kTag, "fullscreen: %s, settings at 0x%llx and 0x%llx",
+              switches_.kind == Fullscreen::Opens ? "opens by itself (as in 2026.26)" : "does not open by itself, the user has to drag it (as in 2025.45)",
+              static_cast<unsigned long long>(sl[0].value), static_cast<unsigned long long>(sl[1].value));
+    return switches_.kind;
+}
+
+bool Car::set_fullscreen_unlock(bool on) {
+    if (cfg_.unlock_hook) return cfg_.unlock_hook(on);
+    if (fullscreen_kind() == Fullscreen::Unsupported) return false;
     const pid_t pid = find_qtcar_pid();
     if (pid <= 0) { LOGW(kTag, "QtCar process not found"); return false; }
-    const uint64_t lbase = find_lib_base(pid, "libQtCarGUI.so");
-    if (!lbase) { LOGW(kTag, "libQtCarGUI.so not mapped in QtCar (%d)", static_cast<int>(pid)); return false; }
-
-    struct Slot { uint64_t init_va = 0, val_va = 0; };
-    static Slot slots[2];
-    static bool resolved = false;
-    if (!resolved) {
-        const int fd = ::open(cfg_.qtcar_lib.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd < 0) { LOGW(kTag, "cannot open %s", cfg_.qtcar_lib.c_str()); return false; }
-        struct stat st{};
-        if (::fstat(fd, &st) != 0 || st.st_size <= 0) { ::close(fd); return false; }
-        void* map = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
-        if (map == MAP_FAILED) return false;
-        const auto* base = static_cast<const uint8_t*>(map);
-        const bool ok0 = find_static_bool_cache(base, static_cast<size_t>(st.st_size),
-            "_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv", slots[0].init_va, slots[0].val_va);
-        const bool ok1 = find_static_bool_cache(base, static_cast<size_t>(st.st_size),
-            "_ZN12VehicleUtils28supportsExtendedAutopilotVizEv", slots[1].init_va, slots[1].val_va);
-        ::munmap(map, static_cast<size_t>(st.st_size));
-        if (!ok0 || !ok1) {
-            LOGW(kTag, "fullscreen cache pattern not found in %s (ok=%d,%d)", cfg_.qtcar_lib.c_str(), ok0 ? 1 : 0, ok1 ? 1 : 0);
-            return false;
-        }
-        resolved = true;
-        LOGI(kTag, "fullscreen cache resolved: (0x%llx/0x%llx), (0x%llx/0x%llx)",
-             static_cast<unsigned long long>(slots[0].init_va), static_cast<unsigned long long>(slots[0].val_va),
-             static_cast<unsigned long long>(slots[1].init_va), static_cast<unsigned long long>(slots[1].val_va));
-    }
-
-    const uint8_t v = on ? 1 : 0;
-    for (const auto& sl : slots) {
-        if (!write_proc_byte(pid, lbase + sl.init_va, 1) || !write_proc_byte(pid, lbase + sl.val_va, v)) {
-            LOGW(kTag, "failed to update QtCar fullscreen cache (pid=%d)", static_cast<int>(pid));
-            return false;
-        }
+    const uint64_t base = find_lib_base(pid, "libQtCarGUI.so");
+    if (!base) { LOGW(kTag, "libQtCarGUI.so not mapped in QtCar (%d)", static_cast<int>(pid)); return false; }
+    if (!write_fullscreen_switches(pid, base, switches_, on)) {
+        LOGW(kTag, "failed to update the fullscreen settings of QtCar (pid=%d)", static_cast<int>(pid));
+        return false;
     }
     LOGI(kTag, "QtCar fullscreen unlock: %s (pid=%d)", on ? "on" : "off", static_cast<int>(pid));
     return true;
