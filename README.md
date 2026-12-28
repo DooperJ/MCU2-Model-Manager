@@ -13,7 +13,9 @@
 
 ## 项目状态
 
-当前是**首个公开版本（0.1.0）**，已在我自己的 Model 3 MCU2 上验证：检查更新、下载模型、360° 预览、切换到 F1 模型（约 54–58 帧）、以及一键开启/关闭全屏 UI（含拖动展开、挂挡行驶自动收起回左侧栏）。
+各版本的变化见[更新日志](CHANGELOG.md)。
+
+当前版本为 **0.1.1**，已在我自己的 Model 3 MCU2 上验证：检查更新、下载模型、360° 预览、切换到 F1 模型（约 54–58 帧）、一键开启/关闭全屏 UI（含拖动展开、挂挡行驶自动收起回左侧栏），以及修复无高级娱乐包且未连 Wi-Fi 时无法打开应用的问题。
 
 这个项目是我为自己的车做的，分享出来供有需要的人参考：
 
@@ -52,11 +54,11 @@
 
 ## 安装
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.1.0` 换成实际下载的版本。
+下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.1.1` 换成实际下载的版本。
 
 ### 1. 下载安装包
 
-从 [Releases](https://github.com/DooperJ/MCU2-Model-Manager/releases) 页面下载 `MCU2-Model-Manager-0.1.0.tar.gz`，不用解压。
+从 [Releases](https://github.com/DooperJ/MCU2-Model-Manager/releases) 页面下载 `MCU2-Model-Manager-0.1.1.tar.gz`，不用解压。
 
 ### 2. 传到车机
 
@@ -64,7 +66,7 @@
 
 ```sh
 ssh root@<车机地址> "mkdir -p /tmp/model-manager"
-scp MCU2-Model-Manager-0.1.0.tar.gz root@<车机地址>:/tmp/model-manager/
+scp MCU2-Model-Manager-0.1.1.tar.gz root@<车机地址>:/tmp/model-manager/
 ```
 
 如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
@@ -75,7 +77,7 @@ scp MCU2-Model-Manager-0.1.0.tar.gz root@<车机地址>:/tmp/model-manager/
 
 ```sh
 cd /tmp/model-manager
-tar -xzf MCU2-Model-Manager-0.1.0.tar.gz
+tar -xzf MCU2-Model-Manager-0.1.1.tar.gz
 sh MCU2-Model-Manager/install.sh
 sh /home/thirdparty/apviz-models/scripts/start.sh
 sh /home/thirdparty/apviz-models/scripts/register.sh
