@@ -176,7 +176,7 @@ Json Model::json() const {
     prev.set("spin", sp).set("shots", sh);
     Json j = Json::object();
     j.set("id", id).set("name", name).set("version", version).set("author", author).set("description", text).set("changes", news)
-        .set("requires", req).set("root", root).set("download_size", download).set("preview", prev).set("files", f);
+        .set("requires", req).set("root", root).set("download_size", download).set("preview", prev).set("files", f).set("needs", strings(needs));
     return j;
 }
 
@@ -196,7 +196,9 @@ bool Model::parse(const Json& j, Model& m, std::string& error) {
     m.cars = strings(req["cars"]);
     m.wheels = strings(req["wheels"]);
     m.bases = strings(req["base_sha256"]);
-    if (m.bases.empty()) { error = "模型没有注明适用的原厂包"; return false; }
+    if (m.bases.empty()) { error = "模型没有注明测试过的原厂包"; return false; }
+    m.needs = strings(j["needs"]);
+    if (m.needs.size() > 3000) { error = "模型的文件清单有错误"; return false; }
     std::set<std::string> names;
     for (const auto& x : j["files"].items()) {
         ModelFile f;

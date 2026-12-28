@@ -48,6 +48,7 @@ Manager::Manager(ManagerConfig cfg) : cfg_(std::move(cfg)), car_(cfg_.car) {
     Json::parse(read_file(dir("state/state.json")), s);
     active_key_ = s["active"].str();
     active_content_ = s["content"].str();
+    active_base_ = s["base"].str();
     pending_ = s["pending"].str();
     fullscreen_ = s["fullscreen_ui"].flag(false);
     vehicle_ = {s["car"].str(), s["wheel"].str()};
@@ -320,7 +321,7 @@ void Manager::load_installed() {
 
 bool Manager::save_state() const {
     Json j = Json::object();
-    j.set("active", active_key_).set("content", active_content_).set("pending", pending_).set("car", vehicle_.car).set("wheel", vehicle_.wheel)
+    j.set("active", active_key_).set("content", active_content_).set("base", active_base_).set("pending", pending_).set("car", vehicle_.car).set("wheel", vehicle_.wheel)
      .set("fullscreen_ui", fullscreen_);
     return write_file(dir("state/state.json"), j.dump());
 }
@@ -346,11 +347,18 @@ const Model* Manager::offered(const std::string& key, const Source** src) const 
 
 std::string Manager::unfit(const Model& m) const {
     if (!car_ready_ || base_sha_.empty()) return "读不到车机的原厂模型包";
-    if (!has(m.bases, base_sha_)) return "还没有适配车机当前的系统版本";
     if (!m.cars.empty() && !vehicle_.car.empty() && !has(m.cars, vehicle_.car)) return "不适用于这个车型";
     if (!m.wheels.empty() && !vehicle_.wheel.empty() && !has(m.wheels, vehicle_.wheel)) return "不适用于当前的轮毂（" + vehicle_.wheel + "）";
+    // Whether it goes together with this version of the car's software is asked of the files, not of the version.
+    const auto there = [&](const std::string& f) { // Godot packs some of them under another name
+        return base_names_.count(f) || base_names_.count(f + ".import") || base_names_.count(f + ".remap") || base_names_.count(f + "c");
+    };
+    if (!std::all_of(m.needs.begin(), m.needs.end(), there)) return "车机当前的系统版本里缺少这个模型要用的文件";
+    if (std::none_of(m.files.begin(), m.files.end(), [&](const ModelFile& f) { return base_names_.count(f.path) != 0; })) return "和车机当前的系统版本对不上";
     return "";
 }
+
+bool Manager::tested(const Model& m) const { return has(m.bases, base_sha_); }
 
 void Manager::touch() {
     Snapshot s;
@@ -362,6 +370,7 @@ void Manager::touch() {
         v.scripts = m.scripts;
         v.download = m.download;
         v.unfit = unfit(m);
+        v.untested = v.unfit.empty() && !tested(m);
         const std::string d = picture_dir(pics);
         const int n = static_cast<int>(pics.spin.size());
         std::vector<int> there;
@@ -493,6 +502,8 @@ void Manager::work() {
 void Manager::do_start() {
     const bool ready = car_.prepare();
     const std::string sha = ready ? sha256_file(car_.factory()) : "";
+    std::set<std::string> names;
+    if (Zip z; ready && z.open(car_.factory())) for (const auto& e : z.entries()) names.insert(e.name);
     const Vehicle seen = car_.vehicle();
     std::string key, content, pending;
     bool covered = false;
@@ -500,6 +511,7 @@ void Manager::do_start() {
         std::lock_guard<std::mutex> lk(mu_);
         car_ready_ = ready;
         base_sha_ = sha;
+        base_names_ = std::move(names);
         if (!seen.car.empty()) vehicle_.car = seen.car;
         if (!seen.wheel.empty()) vehicle_.wheel = seen.wheel;
         covered = covered_ = ready && car_.covered();
@@ -534,17 +546,23 @@ void Manager::do_start() {
     // The car was restarted: put the chosen one back as soon as it is parked.
     while (!stop_ && car_.gear() == Gear::Other) ::usleep(1000000);
     if (stop_) return;
-    bool there = false;
+    bool there = false, asked = true;
+    std::string name;
     {
         std::lock_guard<std::mutex> lk(mu_);
         const Installed* m = installed(key);
         there = m && unfit(m->model).empty();
+        if (there && !tested(m->model) && active_base_ != base_sha_) { // the car was updated: nobody has agreed to try it with this one
+            there = asked = false;
+            name = m->model.name;
+        }
         job_.kind = Job::Kind::Switch;
         job_.key = key;
         if (!there) { active_key_ = active_content_ = ""; save_state(); }
         touch();
     }
     if (there) do_switch(key);
+    else if (!asked) say("车机系统更新了，" + name + " 没有在新版本上测试过。要继续使用，请重新选择它", true);
     else say("之前使用的模型不适配车机当前的系统版本，已停用", true);
 }
 
@@ -838,6 +856,7 @@ void Manager::do_switch(const std::string& key) {
         before = active_content_;
         active_key_ = key;
         active_content_ = m.content;
+        active_base_ = base_sha_;
         pending_.clear();
         covered_ = true;
         if (!seen.car.empty()) vehicle_.car = seen.car;

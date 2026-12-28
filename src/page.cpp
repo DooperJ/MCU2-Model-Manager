@@ -118,7 +118,8 @@ void Page::tap(const Box& b) {
         case Hit::Download: act_.download(b.arg); break;
         case Hit::Cancel: act_.cancel(); break;
         case Hit::Use:
-            if (m) ask({b.id, b.arg, "换成 " + m->name + "？", "请保持 P 挡。中控屏上的车辆画面会消失十几秒，如果新模型显示不正常，会自动换回原厂模型。", "换上"});
+            if (m && m->untested) ask({b.id, b.arg, "试用 " + m->name + "？", "这个模型没有在车机当前的系统版本上测试过，灯光、开门等细节可能不对。请保持 P 挡。切换时画面会消失十几秒，如果没能正常显示，会自动换回原厂模型。", "试用"});
+            else if (m) ask({b.id, b.arg, "换成 " + m->name + "？", "请保持 P 挡。中控屏上的车辆画面会消失十几秒，如果新模型显示不正常，会自动换回原厂模型。", "换上"});
             break;
         case Hit::Factory:
             ask({b.id, "", "换回原厂模型？", "请保持 P 挡。中控屏上的车辆画面会消失十几秒。", "换回原厂"});
@@ -440,7 +441,13 @@ void Page::draw_detail() {
 
     std::string line = key_.empty() ? "" : v.version + (v.author.empty() ? "" : " · " + v.author) + " · " + v.source;
     if (v.state == State::Update) line += " · 新版 " + v.new_version;
-    if (!line.empty()) canvas_.text(font_, font_.fit(line, 24 * s, width - (active ? 130 * s : 0)), m, y, 24 * s, kTextDim);
+    if (!line.empty()) {
+        const std::string note = v.untested ? "当前系统版本未测试" : "";
+        const float room = width - (active ? 130 * s : 0) - (note.empty() ? 0 : font_.measure(note, 24 * s) + 24 * s);
+        line = font_.fit(line, 24 * s, room);
+        canvas_.text(font_, line, m, y, 24 * s, kTextDim);
+        if (!note.empty()) canvas_.text(font_, note, m + font_.measure(line, 24 * s) + 24 * s, y, 24 * s, kAmber);
+    }
     if (active) {
         const RectF b{w_ - m - 116 * s, y - 31 * s, 116 * s, 44 * s};
         canvas_.round_rect(b, b.h / 2, kAccent.alpha(0.20f));

@@ -184,12 +184,12 @@ struct World {
     }
     std::string base() const { return sha256_file(car + "/own.zip"); }
     static Json entry(const std::string& path, const std::string& data) { Json j = Json::object(); j.set("path", path).set("size", static_cast<int64_t>(data.size())).set("sha256", sha256(data)); return j; }
-    struct Offer { std::string version = "1.0", scene = "f1", mesh = "mesh", wheel = "PINWHEEL_18", base = "", path = "Ego/F1/new.mesh"; };
+    struct Offer { std::string version = "1.0", scene = "f1", mesh = "mesh", wheel = "PINWHEEL_18", base = "", path = "Ego/F1/new.mesh", needs = "", scene_path = "Ego/3/Model_3.tscn"; };
     // Puts a commit of host/repo online.
     void publish(const std::string& where, char commit, const Offer& o, bool gitlab = false) {
         const std::string c(40, commit), pic = "jpeg " + o.scene;
         Json files = Json::array(), m = Json::object(), req = Json::object(), all = Json::object(), list = Json::array(), prev = Json::object(), spin = Json::array(), w = Json::array(), b = Json::array();
-        files.push(entry("Ego/3/Model_3.tscn", o.scene));
+        files.push(entry(o.scene_path, o.scene));
         files.push(entry(o.path, o.mesh));
         spin.push(entry("preview/spin_00.jpg", pic));
         spin.push(entry("preview/spin_01.jpg", pic + "2"));
@@ -198,6 +198,7 @@ struct World {
         req.set("wheels", w).set("base_sha256", b);
         prev.set("spin", spin);
         m.set("id", "f1").set("name", "F1").set("version", o.version).set("root", "res").set("requires", req).set("preview", prev).set("files", files);
+        if (!o.needs.empty()) { Json n = Json::array(); n.push("Ego/3/Model_3.tscn"); n.push(o.needs); m.set("needs", n); }
         list.push(m);
         all.set("format", int64_t(1)).set("models", list);
         std::string flat = where;
@@ -208,7 +209,7 @@ struct World {
         write_file(web + "/" + raw + "preview%spin_00.jpg", pic);
         write_file(web + "/" + raw + "preview%spin_01.jpg", pic + "2");
         make_zip(web + "/" + (gitlab ? flat + "%-%archive%" + c + "%model.zip" : "codeload.github.com" + flat.substr(10) + "%zip%" + c),
-                 {{"cars-" + c + "/", ""}, {"cars-" + c + "/res/Ego/3/Model_3.tscn", o.scene}, {"cars-" + c + "/res/" + o.path, o.mesh}, {"cars-" + c + "/preview/spin_01.jpg", pic + "2"}});
+                 {{"cars-" + c + "/", ""}, {"cars-" + c + "/res/" + o.scene_path, o.scene}, {"cars-" + c + "/res/" + o.path, o.mesh}, {"cars-" + c + "/preview/spin_01.jpg", pic + "2"}});
     }
     int count(const std::string& f) const { const std::string s = read_file(f); return static_cast<int>(std::count(s.begin(), s.end(), '\n')); }
     std::string scene() const { Zip z; return z.open(car + "/assets/ap.zip") ? text_of(z, "Ego/3/Model_3.tscn") : "<broken>"; }
@@ -337,14 +338,51 @@ void test_manager() {
     ::unlink((w.car + "/own.zip").c_str());
     ::unlink((w.car + "/assets/ap.zip").c_str());
     remove_tree(w.t.dir + "/run");
-    make_zip(w.car + "/assets/ap.zip", {{"project.binary", "p2"}, {"Ego/3/Model_3.tscn", "own2"}});
+    make_zip(w.car + "/assets/ap.zip", {{"project.binary", "p2"}, {"Ego/3/Model_3.tscn", "own2"}, {"scripts/skin.gdc", "s"}, {"Ego/3/Glass.png.import", "i"}});
     CHECK(::link((w.car + "/assets/ap.zip").c_str(), (w.car + "/own.zip").c_str()) == 0);
     {
         Manager m(w.cfg);
         m.start();
-        CHECK(settled(m) && w.scene() == "own2" && m.snapshot().factory_active && !find(m.snapshot(), key)->unfit.empty() && m.snapshot().message_bad);
+        // It is not put back by itself, but the user can try it.
+        CHECK(settled(m) && w.scene() == "own2" && m.snapshot().factory_active && m.snapshot().message_bad);
+        CHECK(find(m.snapshot(), key)->unfit.empty() && find(m.snapshot(), key)->untested);
         m.use(key);
-        CHECK(settled(m) && w.scene() == "own2");
+        CHECK(settled(m) && w.scene() == "ok" && find(m.snapshot(), key)->active);
+    }
+    // The car is restarted: this time the user has agreed to it.
+    ::unlink((w.car + "/assets/ap.zip").c_str());
+    CHECK(::link((w.car + "/own.zip").c_str(), (w.car + "/assets/ap.zip").c_str()) == 0);
+    remove_tree(w.t.dir + "/run");
+    {
+        Manager m(w.cfg);
+        m.start();
+        CHECK(settled(m) && w.scene() == "ok" && !m.snapshot().message_bad);
+        // Looked at is what is in the car's package, not which one it is.
+        const auto offer = [&](char commit, const World::Offer& o) {
+            w.publish("github.com/me/cars", commit, o);
+            m.check(true);
+            CHECK(settled(m));
+            m.download(key);
+            CHECK(settled(m));
+            return *find(m.snapshot(), key);
+        };
+        World::Offer o{"1.4", "x"};
+        o.base = std::string(64, '0');
+        o.needs = "project.binary";
+        CHECK(offer('5', o).unfit.empty() && find(m.snapshot(), key)->untested);
+        o.needs = "scripts/skin.gd"; // packed as .gdc, see below
+        CHECK(offer('6', o).unfit.empty());
+        o.needs = "Ego/3/Glass.png"; // packed as .import
+        CHECK(offer('7', o).unfit.empty());
+        o.needs = "Ego/3/Gone.material";
+        CHECK(!offer('8', o).unfit.empty() && !find(m.snapshot(), key)->untested);
+        m.use(key);
+        CHECK(settled(m) && w.scene() == "ok" && m.snapshot().message_bad);
+        o.needs.clear();
+        o.scene_path = "Ego/3/Model_3_New.tscn"; // would never be shown
+        CHECK(!offer('9', o).unfit.empty());
+        o = {"1.5", "tested"};
+        CHECK(offer('a', o).unfit.empty() && !find(m.snapshot(), key)->untested);
     }
 }
 
@@ -614,6 +652,12 @@ void test_page(const std::string& pics, const std::string& shots) {
         ++s.version;
         CHECK(tap(H::Card, "b/3"));
         shot("unfit");
+        s.models[0].untested = true; s.models[0].active = false; ++s.version;
+        CHECK(tap(H::Back) && tap(H::Card, "a/1") && tap(H::Use, "a/1"));
+        shot("try");
+        CHECK(tap(H::DialogNo));
+        shot("untested");
+        CHECK(tap(H::Back) && tap(H::Card, "b/3"));
         CHECK(!tap(H::Download, "b/3") && tap(H::Toast) && last == "dismiss" && tap(H::Back) && tap(H::Card, ""));
         s.message.clear();
         ++s.version;

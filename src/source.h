@@ -37,7 +37,9 @@ struct Shot { std::string title; ModelFile file; };
 
 struct Model {
     std::string id, name, version, author, text, news;
-    std::vector<std::string> cars, wheels, bases; // what it is made for; empty = any
+    std::vector<std::string> cars, wheels;        // what it is made for; empty = any
+    std::vector<std::string> bases;               // the car's own packages it was tested with
+    std::vector<std::string> needs;               // files of the car's own package it uses
     std::string root;                             // folder in the repository the files are in
     std::vector<ModelFile> files;
     std::vector<ModelFile> spin;                  // pictures all around the car

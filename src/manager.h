@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace models {
@@ -26,6 +27,7 @@ struct ModelView {
     bool active = false;       // it is on the car's screen
     bool stale = false;        // active, but a newer one has been downloaded
     std::string name, version, new_version, author, text, news, source, unfit; // unfit = why it cannot be used, "" if it can
+    bool untested = false;     // it can be used, but nobody has tried it with this version of the car's software
     bool scripts = false;
     int64_t download = 0;      // about; 0 = not known
     std::string cover;         // picture, "" while there is none
@@ -111,6 +113,7 @@ private:
     std::string dir(const char* sub) const { return cfg_.home + "/" + sub; }
     std::string picture_dir(const Model& m) const { return dir("pictures/") + m.pictures_id(); }
     std::string unfit(const Model& m) const;
+    bool tested(const Model& m) const; // with the package this car has
     Installed* installed(const std::string& key);
     const Model* offered(const std::string& key, const Source** src) const;
     bool confirm_parked();
@@ -133,6 +136,8 @@ private:
     // what the car shows: the key and content of our model, "" = its own
     std::string active_key_, active_content_, pending_;
     std::string base_sha_;
+    std::set<std::string> base_names_; // what is in it
+    std::string active_base_;          // the one the user chose the active model with
     bool car_ready_ = false, covered_ = false;
     bool fullscreen_ = false;
     Fullscreen fullscreen_kind_ = Fullscreen::Unknown;
