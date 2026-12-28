@@ -102,6 +102,7 @@ void test_parts() {
     CHECK(find_commit("<html>", "").empty() && find_commit("", "").empty() && find_commit("ffff" + c, "").empty());
 
     CHECK(parse_gear("P\n") == Gear::Park && parse_gear("VAPI_shiftState = \"D\"") == Gear::Other && parse_gear("GEAR_PARK") == Gear::Park && parse_gear("SNA") == Gear::Unknown && parse_gear("") == Gear::Unknown);
+    CHECK(parse_cluster_fullscreen("Expanded\n") && parse_cluster_fullscreen("GUI_clusterState = \"Expanded\"") && !parse_cluster_fullscreen("Normal") && !parse_cluster_fullscreen("<invalid>") && !parse_cluster_fullscreen(""));
     Vehicle v;
     read_vehicle("x load_ego:MODEL_Y\nload_ego:MODEL_3\nset_wheel_type_by_gtw_name: PINWHEEL_18\n", v);
     CHECK(v.car == "MODEL_3" && v.wheel == "PINWHEEL_18");
@@ -486,6 +487,8 @@ void test_page(const std::string& pics, const std::string& shots) {
     a.remove_source = [&](const std::string& k) { last = "unsubscribe " + k; };
     a.enable_source = [&](const std::string& k, bool on) { last = (on ? "on " : "off ") + k; };
     a.add_source = [&](const std::string& l, std::string&) { last = "add " + l; return true; };
+    a.refresh_fullscreen = [&] { last = "refresh_fs"; };
+    a.set_fullscreen = [&](bool on) { last = on ? "fs on" : "fs off"; };
     for (const auto& size : {std::pair{1180, 1040}, {1920, 1040}, {1180, 980}, {700, 600}}) {
         Page p(a, own, own_shots);
         CHECK(p.load_font(""));
@@ -626,8 +629,76 @@ void test_page(const std::string& pics, const std::string& shots) {
         CHECK(tap(H::DialogOk) && last == "add https://github.com/ab/cD" && p.screen() == Page::Screen::Sources);
         CHECK(tap(H::Add) && tap(H::Submit) && !tap(H::DialogOk)); // no repository in it
         shot("add-bad");
+        CHECK(tap(H::Back) && tap(H::TabSettings) && p.screen() == Page::Screen::Settings && last == "refresh_fs");
+        shot("settings");
+        CHECK(tap(H::Fullscreen) && last == "fs on");
+        s.fullscreen = true; ++s.version;
+        shot("settings-on");
+        CHECK(tap(H::Fullscreen) && last == "fs off");
         s.models.clear(); // its repository was removed while the page is open
-        CHECK(tap(H::Back) && tap(H::TabModels));
+        CHECK(tap(H::TabModels));
+    }
+}
+
+void test_fullscreen() {
+    Temp t;
+    const std::string dir = t.dir;
+    const std::string state_f = dir + "/cluster_state", log_f = dir + "/req.log";
+    CHECK(write_file(state_f, "Normal\n") && write_file(log_f, ""));
+    const std::string req_sh = dir + "/sdv.sh";
+    CHECK(write_file(req_sh,
+        "#!/bin/sh\n"
+        "echo \"$1\" >> \"" + log_f + "\"\n"
+        "if [ \"$1\" = \"Expanded\" ]; then echo Expanded > \"" + state_f + "\"; else echo Normal > \"" + state_f + "\"; fi\n"));
+    CHECK(::chmod(req_sh.c_str(), 0755) == 0);
+
+    std::atomic<int> unlocked{-1};
+    auto make_cfg = [&] {
+        ManagerConfig cfg;
+        cfg.home = dir + "/home";
+        cfg.car.package = dir + "/ap.zip";
+        cfg.car.factory_dir = dir + "/factory";
+        cfg.car.log_dir = dir + "/log";
+        cfg.car.cluster_state = {"cat", state_f};
+        cfg.car.cluster_request = {req_sh};
+        cfg.car.unlock_hook = [&](bool on) { unlocked = on ? 1 : 0; return true; };
+        return cfg;
+    };
+    const auto wait_for = [](auto fn) {
+        for (int i = 0; i < 60; ++i) { if (fn()) return true; ::usleep(25000); }
+        return false;
+    };
+
+    {
+        Manager m(make_cfg());
+        m.start();
+        CHECK(!m.snapshot().fullscreen);
+        CHECK(wait_for([&] { return unlocked.load() == 0; }));
+
+        // Toggle on -> unlocks QtCar cache and sends Expanded.
+        m.set_fullscreen(true);
+        CHECK(m.snapshot().fullscreen);
+        CHECK(wait_for([&] { return unlocked.load() == 1 && read_file(log_f) == "Expanded\n"; }));
+        m.stop();
+    }
+
+    // Persists across restarts and re-applies unlock on startup.
+    unlocked = -1;
+    {
+        Manager m(make_cfg());
+        CHECK(m.snapshot().fullscreen);
+        m.start();
+        CHECK(wait_for([&] { return unlocked.load() == 1; }));
+
+        // Toggle off -> sends Collapsed and restores QtCar cache.
+        m.set_fullscreen(false);
+        CHECK(!m.snapshot().fullscreen);
+        CHECK(wait_for([&] { return unlocked.load() == 0 && read_file(log_f) == "Expanded\nCollapsed\n"; }));
+        m.stop();
+    }
+    {
+        Manager m(make_cfg());
+        CHECK(!m.snapshot().fullscreen);
     }
 }
 } // namespace
@@ -636,7 +707,7 @@ int main(int argc, char** argv) {
     const std::string what = argc > 1 ? argv[1] : "";
     if (what.empty() || what == "parts") test_parts();
     if (what.empty() || what == "zip") test_zip();
-    if (what.empty() || what == "manager") { test_manager(); test_sources(); }
+    if (what.empty() || what == "manager") { test_manager(); test_sources(); test_fullscreen(); }
     if (what.empty() || what == "page") test_page(argc > 2 ? argv[2] : "", argc > 3 ? argv[3] : "");
     std::printf("PASSED %s\n", what.c_str());
 }

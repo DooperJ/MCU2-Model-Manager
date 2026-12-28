@@ -5,8 +5,13 @@
 #include "common/log.h"
 
 #include <algorithm>
+#include <cstring>
+#include <dirent.h>
+#include <elf.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 namespace models {
@@ -41,6 +46,16 @@ Gear parse_gear(const std::string& text) {
     if (t == "P" || t == "PARK") return Gear::Park;
     if (t == "R" || t == "N" || t == "D" || t == "REVERSE" || t == "NEUTRAL" || t == "DRIVE") return Gear::Other;
     return Gear::Unknown;
+}
+
+bool parse_cluster_fullscreen(const std::string& text) {
+    std::string t;
+    for (const char c : text) if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') t += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        else if (!t.empty() && t.back() != ' ') t += ' ';
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    const size_t sp = t.rfind(' ');
+    if (sp != std::string::npos) t.erase(0, sp + 1);
+    return t == "EXPANDED";
 }
 
 void read_vehicle(const std::string& log, Vehicle& v) {
@@ -84,6 +99,161 @@ Gear Car::gear() const {
     std::string out;
     if (cfg_.gear.empty() || run(cfg_.gear, "", &out, 2000) != 0) return Gear::Unknown;
     return parse_gear(out);
+}
+
+bool Car::fullscreen() const {
+    std::string out;
+    if (cfg_.cluster_state.empty() || run(cfg_.cluster_state, "", &out, 2000) != 0) return false;
+    return parse_cluster_fullscreen(out);
+}
+
+bool Car::set_fullscreen(bool on) const {
+    if (cfg_.cluster_request.empty()) return false;
+    std::string out;
+    const int rc = run(with(cfg_.cluster_request, {on ? "Expanded" : "Collapsed"}), "", &out, 2000);
+    if (rc != 0) LOGW(kTag, "set fullscreen(%d) failed (%d): %s", on ? 1 : 0, rc, out.c_str());
+    return rc == 0;
+}
+
+namespace {
+uint64_t elf_vaddr_to_off(const uint8_t* base, const Elf64_Ehdr* eh, uint64_t va) {
+    const auto* ph = reinterpret_cast<const Elf64_Phdr*>(base + eh->e_phoff);
+    for (int i = 0; i < eh->e_phnum; ++i) {
+        if (ph[i].p_type == PT_LOAD && va >= ph[i].p_vaddr && va < ph[i].p_vaddr + ph[i].p_filesz)
+            return ph[i].p_offset + (va - ph[i].p_vaddr);
+    }
+    return ~0ull;
+}
+
+// Locates the static (initialized, cached_value) bytes in a ConfigBoolValue-backed VehicleUtils function.
+bool find_static_bool_cache(const uint8_t* base, size_t sz, const char* sym_name, uint64_t& init_va, uint64_t& val_va) {
+    const auto* eh = reinterpret_cast<const Elf64_Ehdr*>(base);
+    if (sz < sizeof(Elf64_Ehdr) || eh->e_shoff + eh->e_shnum * sizeof(Elf64_Shdr) > sz) return false;
+    const auto* sh = reinterpret_cast<const Elf64_Shdr*>(base + eh->e_shoff);
+    const Elf64_Sym* dynsym = nullptr;
+    size_t dynsym_cnt = 0;
+    const char* dynstr = nullptr;
+    for (int i = 0; i < eh->e_shnum; ++i) {
+        if (sh[i].sh_type == SHT_DYNSYM && sh[i].sh_link < eh->e_shnum) {
+            dynsym = reinterpret_cast<const Elf64_Sym*>(base + sh[i].sh_offset);
+            dynsym_cnt = sh[i].sh_size / sizeof(Elf64_Sym);
+            dynstr = reinterpret_cast<const char*>(base + sh[sh[i].sh_link].sh_offset);
+            break;
+        }
+    }
+    if (!dynsym || !dynstr) return false;
+    for (size_t i = 0; i < dynsym_cnt; ++i) {
+        if (std::strcmp(dynstr + dynsym[i].st_name, sym_name) != 0 || !dynsym[i].st_value || dynsym[i].st_size < 32) continue;
+        const uint64_t fn_va = dynsym[i].st_value, fn_sz = dynsym[i].st_size;
+        const uint64_t off = elf_vaddr_to_off(base, eh, fn_va);
+        if (off == ~0ull || off + fn_sz > sz) return false;
+        const uint8_t* code = base + off;
+        for (uint64_t k = 0; k + 18 <= fn_sz; ++k) {
+            if (code[k] == 0x80 && code[k + 1] == 0x3d && code[k + 6] == 0x00 &&
+                code[k + 7] == 0x74 &&
+                code[k + 9] == 0x0f && code[k + 10] == 0xb6 && code[k + 11] == 0x05 &&
+                code[k + 16] == 0x84 && code[k + 17] == 0xc0) {
+                int32_t d1 = 0, d2 = 0;
+                std::memcpy(&d1, code + k + 2, 4);
+                std::memcpy(&d2, code + k + 12, 4);
+                init_va = fn_va + k + 7 + d1;
+                val_va = fn_va + k + 16 + d2;
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+pid_t find_qtcar_pid() {
+    DIR* d = ::opendir("/proc");
+    if (!d) return -1;
+    pid_t found = -1;
+    while (const dirent* e = ::readdir(d)) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        const std::string comm = read_file(std::string("/proc/") + e->d_name + "/comm", 64);
+        if (comm == "QtCar\n" || comm == "QtCar") {
+            found = static_cast<pid_t>(std::atoi(e->d_name));
+            break;
+        }
+    }
+    ::closedir(d);
+    return found;
+}
+
+uint64_t find_lib_base(pid_t pid, const char* substr) {
+    const std::string maps = read_file("/proc/" + std::to_string(pid) + "/maps", 2 << 20);
+    size_t pos = 0;
+    while (pos < maps.size()) {
+        size_t end = maps.find('\n', pos);
+        if (end == std::string::npos) end = maps.size();
+        const std::string line = maps.substr(pos, end - pos);
+        if (line.find(substr) != std::string::npos) return std::strtoull(line.c_str(), nullptr, 16);
+        pos = end + 1;
+    }
+    return 0;
+}
+
+bool write_proc_byte(pid_t pid, uint64_t addr, uint8_t val) {
+    const std::string p = "/proc/" + std::to_string(pid) + "/mem";
+    const int fd = ::open(p.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd >= 0) {
+        const ssize_t n = ::pwrite(fd, &val, 1, static_cast<off_t>(addr));
+        ::close(fd);
+        if (n == 1) return true;
+    }
+    iovec local{&val, 1};
+    iovec remote{reinterpret_cast<void*>(addr), 1};
+    return ::process_vm_writev(pid, &local, 1, &remote, 1, 0) == 1;
+}
+} // namespace
+
+bool Car::set_fullscreen_unlock(bool on) const {
+    if (cfg_.unlock_hook) return cfg_.unlock_hook(on);
+    if (cfg_.qtcar_lib.empty()) return false;
+
+    const pid_t pid = find_qtcar_pid();
+    if (pid <= 0) { LOGW(kTag, "QtCar process not found"); return false; }
+    const uint64_t lbase = find_lib_base(pid, "libQtCarGUI.so");
+    if (!lbase) { LOGW(kTag, "libQtCarGUI.so not mapped in QtCar (%d)", static_cast<int>(pid)); return false; }
+
+    struct Slot { uint64_t init_va = 0, val_va = 0; };
+    static Slot slots[2];
+    static bool resolved = false;
+    if (!resolved) {
+        const int fd = ::open(cfg_.qtcar_lib.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { LOGW(kTag, "cannot open %s", cfg_.qtcar_lib.c_str()); return false; }
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || st.st_size <= 0) { ::close(fd); return false; }
+        void* map = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (map == MAP_FAILED) return false;
+        const auto* base = static_cast<const uint8_t*>(map);
+        const bool ok0 = find_static_bool_cache(base, static_cast<size_t>(st.st_size),
+            "_ZN12VehicleUtils45allowExtendedAutopilotVizForCurrentShiftStateEv", slots[0].init_va, slots[0].val_va);
+        const bool ok1 = find_static_bool_cache(base, static_cast<size_t>(st.st_size),
+            "_ZN12VehicleUtils28supportsExtendedAutopilotVizEv", slots[1].init_va, slots[1].val_va);
+        ::munmap(map, static_cast<size_t>(st.st_size));
+        if (!ok0 || !ok1) {
+            LOGW(kTag, "fullscreen cache pattern not found in %s (ok=%d,%d)", cfg_.qtcar_lib.c_str(), ok0 ? 1 : 0, ok1 ? 1 : 0);
+            return false;
+        }
+        resolved = true;
+        LOGI(kTag, "fullscreen cache resolved: (0x%llx/0x%llx), (0x%llx/0x%llx)",
+             static_cast<unsigned long long>(slots[0].init_va), static_cast<unsigned long long>(slots[0].val_va),
+             static_cast<unsigned long long>(slots[1].init_va), static_cast<unsigned long long>(slots[1].val_va));
+    }
+
+    const uint8_t v = on ? 1 : 0;
+    for (const auto& sl : slots) {
+        if (!write_proc_byte(pid, lbase + sl.init_va, 1) || !write_proc_byte(pid, lbase + sl.val_va, v)) {
+            LOGW(kTag, "failed to update QtCar fullscreen cache (pid=%d)", static_cast<int>(pid));
+            return false;
+        }
+    }
+    LOGI(kTag, "QtCar fullscreen unlock: %s (pid=%d)", on ? "on" : "off", static_cast<int>(pid));
+    return true;
 }
 
 Vehicle Car::vehicle() const {

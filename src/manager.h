@@ -54,6 +54,7 @@ struct Snapshot {
     bool message_bad = false;
     uint64_t message_id = 0;
     bool factory_active = true, foreign = false; // foreign = something was mounted by hand
+    bool fullscreen = false;
     Vehicle vehicle;
 };
 
@@ -79,6 +80,8 @@ public:
     void remove_source(const std::string& id);
     void reload(); // the file with the repositories was changed from outside
     void dismiss_message();
+    void set_fullscreen(bool on);
+    void refresh_fullscreen();
     bool idle() const;
 
 private:
@@ -87,6 +90,7 @@ private:
     struct Order { Job::Kind kind; std::string key; bool flag = false; };
 
     void work();
+    void watch();
     void push(Order o);
     Job shown_job() const; // what runs, or what the user waits for
     void do_start();
@@ -129,11 +133,18 @@ private:
     std::string active_key_, active_content_, pending_;
     std::string base_sha_;
     bool car_ready_ = false, covered_ = false;
+    bool fullscreen_ = false;
     Vehicle vehicle_;
     uint64_t checked_at_ = 0;
     std::atomic<uint64_t> version_{0};
     std::atomic<bool> stop_{false}, cancel_{false}, busy_{false};
     std::thread thread_;
+
+    std::mutex watch_mu_;
+    std::condition_variable watch_wake_;
+    int fullscreen_req_ = -1; // -1 none, 0 off, 1 on
+    bool fullscreen_refresh_ = false;
+    std::thread watch_thread_;
 };
 
 } // namespace models

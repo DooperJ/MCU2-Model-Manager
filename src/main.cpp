@@ -47,11 +47,12 @@ int main(int argc, char** argv) {
         if (exists(f)) shots.emplace_back(title, f);
     }
     Page::Actions act;
-    act.opened = [&] { manager.check(false); };
+    act.opened = [&] { manager.check(false); manager.refresh_fullscreen(); };
     act.check = [&] { manager.check(true); };
     act.factory = [&] { manager.use_factory(); };
     act.cancel = [&] { manager.cancel(); };
     act.dismiss = [&] { manager.dismiss_message(); };
+    act.refresh_fullscreen = [&] { manager.refresh_fullscreen(); };
     act.download = [&](const std::string& k) { manager.download(k); };
     act.use = [&](const std::string& k) { manager.use(k); };
     act.remove = [&](const std::string& k) { manager.remove(k); };
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
     act.remove_source = [&](const std::string& id) { manager.remove_source(id); };
     act.enable_source = [&](const std::string& id, bool on) { manager.enable_source(id, on); };
     act.add_source = [&](const std::string& link, std::string& e) { return manager.add_source(link, e); };
+    act.set_fullscreen = [&](bool on) { manager.set_fullscreen(on); };
     Page page(act, spin, shots);
     if (!page.load_font("/usr/share/fonts/noto/NotoSansCJKsc-Regular.otf")) LOGE(kTag, "no font");
 

@@ -49,6 +49,7 @@ Manager::Manager(ManagerConfig cfg) : cfg_(std::move(cfg)), car_(cfg_.car) {
     active_key_ = s["active"].str();
     active_content_ = s["content"].str();
     pending_ = s["pending"].str();
+    fullscreen_ = s["fullscreen_ui"].flag(false);
     vehicle_ = {s["car"].str(), s["wheel"].str()};
     touch();
 }
@@ -58,13 +59,20 @@ Manager::~Manager() { stop(); }
 void Manager::start() {
     push({Job::Kind::None, "", false});
     thread_ = std::thread([this] { work(); });
+    {
+        std::lock_guard<std::mutex> lk(watch_mu_);
+        fullscreen_refresh_ = true;
+    }
+    watch_thread_ = std::thread([this] { watch(); });
 }
 
 void Manager::stop() {
     stop_ = true;
     cancel_ = true;
     wake_.notify_all();
+    watch_wake_.notify_all();
     if (thread_.joinable()) thread_.join();
+    if (watch_thread_.joinable()) watch_thread_.join();
 }
 
 Snapshot Manager::snapshot() const {
@@ -118,6 +126,63 @@ void Manager::dismiss_message() {
     std::lock_guard<std::mutex> lk(mu_);
     message_.clear();
     touch();
+}
+
+void Manager::set_fullscreen(bool on) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (fullscreen_ == on) return;
+        fullscreen_ = on;
+        save_state();
+        touch();
+    }
+    {
+        std::lock_guard<std::mutex> lk(watch_mu_);
+        fullscreen_req_ = on ? 1 : 0;
+    }
+    LOGI(kTag, "fullscreen UI switch: %s", on ? "on" : "off");
+    watch_wake_.notify_all();
+}
+
+void Manager::refresh_fullscreen() {
+    {
+        std::lock_guard<std::mutex> lk(watch_mu_);
+        fullscreen_refresh_ = true;
+    }
+    watch_wake_.notify_all();
+}
+
+void Manager::watch() {
+    while (!stop_) {
+        int req = -1;
+        bool refresh = false;
+        {
+            std::unique_lock<std::mutex> lk(watch_mu_);
+            watch_wake_.wait(lk, [&] { return stop_.load() || fullscreen_req_ >= 0 || fullscreen_refresh_; });
+            if (stop_) break;
+            req = fullscreen_req_;
+            fullscreen_req_ = -1;
+            refresh = fullscreen_refresh_;
+            fullscreen_refresh_ = false;
+        }
+        bool fs_on = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            fs_on = fullscreen_;
+        }
+        if (req >= 0) {
+            const bool on = req == 1;
+            if (on) {
+                car_.set_fullscreen_unlock(true);
+                car_.set_fullscreen(true);
+            } else {
+                car_.set_fullscreen(false);
+                car_.set_fullscreen_unlock(false);
+            }
+        } else if (refresh) {
+            car_.set_fullscreen_unlock(fs_on);
+        }
+    }
 }
 
 void Manager::remove(const std::string& key) {
@@ -239,7 +304,8 @@ void Manager::load_installed() {
 
 bool Manager::save_state() const {
     Json j = Json::object();
-    j.set("active", active_key_).set("content", active_content_).set("pending", pending_).set("car", vehicle_.car).set("wheel", vehicle_.wheel);
+    j.set("active", active_key_).set("content", active_content_).set("pending", pending_).set("car", vehicle_.car).set("wheel", vehicle_.wheel)
+     .set("fullscreen_ui", fullscreen_);
     return write_file(dir("state/state.json"), j.dump());
 }
 
@@ -347,6 +413,7 @@ void Manager::touch() {
     s.message_id = message_id_;
     s.factory_active = !covered_;
     s.foreign = covered_ && active_key_.empty();
+    s.fullscreen = fullscreen_;
     s.vehicle = vehicle_;
     s.version = ++version_;
     shown_ = std::move(s);

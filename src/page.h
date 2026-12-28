@@ -16,17 +16,19 @@ class Page {
 public:
     // What the user does; all of them return at once.
     struct Actions {
-        std::function<void()> opened, check, factory, cancel, dismiss;
+        std::function<void()> opened, check, factory, cancel, dismiss, refresh_fullscreen;
         std::function<void(const std::string&)> download, use, remove, pictures, remove_source;
         std::function<void(const std::string&, bool)> enable_source;
         std::function<bool(const std::string&, std::string&)> add_source;
+        std::function<void(bool)> set_fullscreen;
     };
     enum class Hit {
-        None, TabModels, TabSources, Card, Back, Shot, Preview, Download, Use, Factory, Remove, Cancel, Check, Add, Toggle, RemoveSource,
+        None, TabModels, TabSources, TabSettings, Card, Back, Shot, Preview, Download, Use, Factory, Remove, Cancel, Check, Add, Toggle, RemoveSource,
+        Fullscreen,
         Key, Shift, Erase, Prefix, Submit, DialogOk, DialogNo, Toast, Blocked
     };
     struct Box { carplay::RectF rect; Hit id; std::string arg; };
-    enum class Screen { Models, Detail, Sources, Add };
+    enum class Screen { Models, Detail, Sources, Settings, Add };
 
     Page(Actions actions, std::vector<std::string> factory_spin, std::vector<std::pair<std::string, std::string>> factory_shots);
     bool load_font(const std::string& preferred) { return font_.load(preferred); }
@@ -59,6 +61,7 @@ private:
     void draw_detail();
     void draw_preview();
     void draw_sources();
+    void draw_settings();
     void draw_add();
     void draw_dialog();
     void draw_toast();

@@ -51,6 +51,7 @@ void Page::go(Screen s, const std::string& key) {
     ++rev_;
     if (s == Screen::Add) { text_ = "https://github.com/"; shift_ = false; }
     if (s == Screen::Detail) if (const ModelView* m = model(key); m && !m->pictures) act_.pictures(key);
+    if (s == Screen::Settings && act_.refresh_fullscreen) act_.refresh_fullscreen();
 }
 
 // --- Fingers ---
@@ -108,6 +109,8 @@ void Page::tap(const Box& b) {
     switch (b.id) {
         case Hit::TabModels: go(Screen::Models); break;
         case Hit::TabSources: go(Screen::Sources); break;
+        case Hit::TabSettings: go(Screen::Settings); break;
+        case Hit::Fullscreen: if (act_.set_fullscreen) act_.set_fullscreen(!s_.fullscreen); break;
         case Hit::Card: go(Screen::Detail, b.arg); break;
         case Hit::Back: go(screen_ == Screen::Add ? Screen::Sources : Screen::Models); break;
         case Hit::Shot: shot_ = std::atoi(b.arg.c_str()); break;
@@ -209,6 +212,7 @@ bool Page::draw(int w, int h, const Snapshot& s) {
         case Screen::Models: draw_models(); break;
         case Screen::Detail: draw_detail(); break;
         case Screen::Sources: draw_sources(); break;
+        case Screen::Settings: draw_settings(); break;
         case Screen::Add: draw_add(); break;
     }
     draw_toast();
@@ -276,13 +280,17 @@ void Page::header(const std::string& title, bool back) {
         box(b, Hit::Back);
         x = b.right() + 24 * s;
     }
-    canvas_.text(font_, font_.fit(title, 38 * s, w_ - x - (back ? m : 420 * s), true), x, 74 * s, 38 * s, kText, true);
+    canvas_.text(font_, font_.fit(title, 38 * s, w_ - x - (back ? m : 510 * s), true), x, 74 * s, 38 * s, kText, true);
     if (back) return;
-    const RectF seg{w_ - m - 340 * s, 24 * s, 340 * s, 72 * s};
+    const RectF seg{w_ - m - 450 * s, 24 * s, 450 * s, 72 * s};
     canvas_.round_rect(seg, 22 * s, kTile);
-    const struct { const char* label; Hit id; bool on; } tabs[] = {{"模型", Hit::TabModels, screen_ == Screen::Models}, {"订阅", Hit::TabSources, screen_ == Screen::Sources}};
-    for (int i = 0; i < 2; ++i) {
-        const RectF b{seg.x + i * seg.w / 2, seg.y, seg.w / 2, seg.h};
+    const struct { const char* label; Hit id; bool on; } tabs[] = {
+        {"模型", Hit::TabModels, screen_ == Screen::Models},
+        {"订阅", Hit::TabSources, screen_ == Screen::Sources},
+        {"设置", Hit::TabSettings, screen_ == Screen::Settings},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const RectF b{seg.x + i * seg.w / 3, seg.y, seg.w / 3, seg.h};
         if (tabs[i].on) canvas_.round_rect(b.inset(7 * s), 15 * s, kAccentFrom, kAccentTo);
         else if (pressed(tabs[i].id)) canvas_.round_rect(b.inset(7 * s), 15 * s, kTilePressed);
         canvas_.text(font_, tabs[i].label, b.cx(), b.cy() + 10 * s, 28 * s, tabs[i].on ? kText : kTextDim, tabs[i].on, Canvas::Align::Center);
@@ -522,6 +530,21 @@ void Page::draw_sources() {
     const float bw = std::min(360 * s, (width - 20 * s) / 2), y = h_ - 28 * s - 84 * s;
     button({m, y, bw, 84 * s}, "添加仓库", Hit::Add, "", 1);
     button({m + bw + 20 * s, y, bw, 84 * s}, busy ? "正在检查…" : "检查更新", Hit::Check, "", 0, !busy);
+    header("车辆模型", false);
+}
+
+void Page::draw_settings() {
+    const float s = k_, m = 40 * s, width = w_ - 2 * m, top = 120 * s, rh = 124 * s;
+    scroll_max_ = 0;
+    scroll_ = 0;
+    const RectF r{m, top, width, rh};
+    canvas_.round_rect(r, 26 * s, pressed(Hit::Fullscreen) ? kTilePressed : kTile);
+    const RectF sw{r.right() - 30 * s - 96 * s, r.cy() - 27 * s, 96 * s, 54 * s};
+    toggle(canvas_, sw, s_.fullscreen);
+    const float tx = r.x + 32 * s, maxw = sw.x - 28 * s - tx;
+    canvas_.text(font_, font_.fit("全屏 UI", 29 * s, maxw, true), tx, r.y + 52 * s, 29 * s, kText, true);
+    canvas_.text(font_, font_.fit("开启后可拖动左侧栏展开全屏，挂挡行驶时自动回到左侧", 23 * s, maxw), tx, r.y + 92 * s, 23 * s, kTextDim);
+    box(r, Hit::Fullscreen);
     header("车辆模型", false);
 }
 

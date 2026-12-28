@@ -15,12 +15,17 @@ struct CarConfig {
     std::vector<std::string> restart = {"sv", "restart", "apviz"};
     std::vector<std::string> status = {"sv", "status", "apviz"}; // says "paused" while the car has frozen it (screen off)
     std::vector<std::string> gear = {"/usr/local/bin/lv", "VAPI_shiftState"};
+    std::vector<std::string> cluster_state = {"/usr/local/bin/lv", "GUI_clusterState"};
+    std::vector<std::string> cluster_request = {"/usr/local/bin/sdv", "GUI_clusterStateRequest"};
+    std::string qtcar_lib = "/usr/tesla/UI/lib/libQtCarGUI.so";
+    std::function<bool(bool)> unlock_hook; // test override for QtCar runtime cache toggle
     int start_ms = 60000; // the renderer has to show the model within this time
     int settle_ms = 4000; // and to stay quiet this long
 };
 
 enum class Gear { Unknown, Park, Other };
 Gear parse_gear(const std::string& text);
+bool parse_cluster_fullscreen(const std::string& text);
 
 struct Vehicle { std::string car, wheel; }; // MODEL_3, PINWHEEL_18; "" = not known
 void read_vehicle(const std::string& log, Vehicle& v); // the last ones named in it
@@ -49,6 +54,9 @@ public:
     bool covered() const;                 // is something mounted over it?
     bool shows(const std::string& pack) const;
     Gear gear() const;
+    bool fullscreen() const;
+    bool set_fullscreen(bool on) const;
+    bool set_fullscreen_unlock(bool on) const;
     Vehicle vehicle() const;
     bool cover(const std::string& pack);  // instead of whatever is there now
     bool uncover();
