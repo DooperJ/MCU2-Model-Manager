@@ -15,7 +15,7 @@
 
 各版本的变化见[更新日志](CHANGELOG.md)。
 
-当前版本为 **0.1.1**，已在我自己的 Model 3 MCU2 上验证：检查更新、下载模型、360° 预览、切换到 F1 模型（约 54–58 帧）、一键开启/关闭全屏 UI（含拖动展开、挂挡行驶自动收起回左侧栏），以及修复无高级娱乐包且未连 Wi-Fi 时无法打开应用的问题。
+当前版本为 **0.2.0**，已在固件 `2026.26.200.11` 和 `2025.45.32.1` 的 Model 3 MCU2 上测试。主要功能：检查更新、下载模型、360° 预览、切换到 F1 模型（约 54–58 帧）、一键开启/关闭全屏 UI（含拖动展开、挂挡行驶自动收起回左侧栏）。
 
 这个项目是我为自己的车做的，分享出来供有需要的人参考：
 
@@ -35,7 +35,7 @@
 | 项目 | 版本 |
 |---|---|
 | 车机 | Tesla Model 3，MCU2（Intel Atom A3950） |
-| 固件 | 中国区 `2026.26.200.11` |
+| 固件 | 中国区 `2026.26.200.11`、`2025.45.32.1` |
 | 车机运行库 | glibc 2.41 |
 
 菜单图标默认配置了中国区。车机升级固件后，若模型没有在新版本上测试过，程序不会自动换上它，会提示重新选择；缺少所需原厂文件的模型不能使用。
@@ -50,16 +50,16 @@
   - 切换中途断电或进程被杀，下次启动自动恢复原厂。
 - **全屏 UI 开关（免重启 `QtCar`）**：
   - 在“设置”页开启 **全屏 UI** 后，动态按符号特征解锁 `QtCar` 运行态全屏限制（不修改任何文件、无需重启 `QtCar`、零黑屏），左侧栏边缘会出现原生拖动条，可自由展开 `1920×1100` 全屏模型界面；
-  - 固件 `2025.45` 不会自动展开，需要自己拖动左侧栏，开关下面会有提示；其他未适配的固件上开关不可用；
+  - 固件 `2025.45` 没有自动展开和收回的指令，需要自己拖动左侧栏，开关下面会有提示；其他未适配的固件上开关不可用；
   - 挂挡行驶时车机原生自动缩回左侧栏，停车或关闭应用后原生自动恢复；关闭开关即可立即收回并还原原厂状态。
 
 ## 安装
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.1.1` 换成实际下载的版本。
+下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.2.0` 换成实际下载的版本。
 
 ### 1. 下载安装包
 
-从 [Releases](https://github.com/DooperJ/MCU2-Model-Manager/releases) 页面下载 `MCU2-Model-Manager-0.1.1.tar.gz`，不用解压。
+从 [Releases](https://github.com/DooperJ/MCU2-Model-Manager/releases) 页面下载 `MCU2-Model-Manager-0.2.0.tar.gz`，不用解压。
 
 ### 2. 传到车机
 
@@ -67,7 +67,7 @@
 
 ```sh
 ssh root@<车机地址> "mkdir -p /tmp/model-manager"
-scp MCU2-Model-Manager-0.1.1.tar.gz root@<车机地址>:/tmp/model-manager/
+scp MCU2-Model-Manager-0.2.0.tar.gz root@<车机地址>:/tmp/model-manager/
 ```
 
 如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
@@ -78,7 +78,7 @@ scp MCU2-Model-Manager-0.1.1.tar.gz root@<车机地址>:/tmp/model-manager/
 
 ```sh
 cd /tmp/model-manager
-tar -xzf MCU2-Model-Manager-0.1.1.tar.gz
+tar -xzf MCU2-Model-Manager-0.2.0.tar.gz
 sh MCU2-Model-Manager/install.sh
 sh /home/thirdparty/apviz-models/scripts/start.sh
 sh /home/thirdparty/apviz-models/scripts/register.sh
