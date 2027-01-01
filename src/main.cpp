@@ -1,6 +1,7 @@
 // The "车辆模型" app: other models for the car on the driving display, from repositories on GitHub and GitLab.
 #include "manager.h"
 #include "page.h"
+#include "parking_weather.h"
 #include "window.h"
 
 #include "common/log.h"
@@ -37,6 +38,8 @@ int main(int argc, char** argv) {
     cfg.car.factory_dir = run + "/factory";
     Manager manager(cfg);
     manager.start();
+    Car weather_car(cfg.car);
+    ParkingWeather weather(cfg.home, run, [&] { return weather_car.gear() == Gear::Park; });
 
     std::vector<std::string> spin;
     std::vector<std::pair<std::string, std::string>> shots;
@@ -61,6 +64,9 @@ int main(int argc, char** argv) {
     act.enable_source = [&](const std::string& id, bool on) { manager.enable_source(id, on); };
     act.add_source = [&](const std::string& link, std::string& e) { return manager.add_source(link, e); };
     act.set_fullscreen = [&](bool on) { manager.set_fullscreen(on); };
+    act.load_weather = [&] { return weather.preferences(); };
+    act.save_weather = [&](const WeatherPreferences& p) { return weather.save(p); };
+    act.weather_status = [&] { return weather.status(); };
     Page page(act, spin, shots);
     if (!page.load_font("/usr/share/fonts/noto/NotoSansCJKsc-Regular.otf")) LOGE(kTag, "no font");
 
@@ -95,6 +101,7 @@ int main(int argc, char** argv) {
         while (!g_stop) ::usleep(200000);
     }
     reload.join();
+    weather.stop();
     manager.stop();
     LOGI(kTag, "ended");
     return 0;

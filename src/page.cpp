@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 namespace models {
 
@@ -52,6 +53,10 @@ void Page::go(Screen s, const std::string& key) {
     if (s == Screen::Add) { text_ = "https://github.com/"; shift_ = false; }
     if (s == Screen::Detail) if (const ModelView* m = model(key); m && !m->pictures) act_.pictures(key);
     if (s == Screen::Settings && act_.refresh_fullscreen) act_.refresh_fullscreen();
+    if (s == Screen::Settings && act_.load_weather && act_.save_weather) {
+        weather_ = act_.load_weather();
+        weather_error_ = false;
+    }
 }
 
 // --- Fingers ---
@@ -104,6 +109,11 @@ void Page::cancel() {
     ++rev_;
 }
 
+void Page::save_weather(const WeatherPreferences& next) {
+    weather_error_ = !act_.save_weather || !act_.save_weather(next);
+    if (!weather_error_) weather_ = next;
+}
+
 void Page::tap(const Box& b) {
     const ModelView* m = model(b.arg);
     switch (b.id) {
@@ -111,6 +121,18 @@ void Page::tap(const Box& b) {
         case Hit::TabSources: go(Screen::Sources); break;
         case Hit::TabSettings: go(Screen::Settings); break;
         case Hit::Fullscreen: if (act_.set_fullscreen) act_.set_fullscreen(!s_.fullscreen); break;
+        case Hit::WeatherMode: {
+            WeatherPreferences next = weather_;
+            if (!next.select(b.arg) || next.mode == weather_.mode) break;
+            if (next.mode == WeatherPreferences::Mode::Automatic) {
+                ask({b.id, b.arg, "开启自动天气？",
+                     "确认 P 挡后，每 15 分钟向 Open-Meteo 查询。\n"
+                     "仅发送苏州固定坐标，不读取车辆位置。\n"
+                     "https://open-meteo.com/ · CC BY 4.0", "同意并开启"});
+            } else save_weather(next);
+            break;
+        }
+        case Hit::WeatherParticles: save_weather({weather_.mode, !weather_.particles}); break;
         case Hit::Card: go(Screen::Detail, b.arg); break;
         case Hit::Back: go(screen_ == Screen::Add ? Screen::Sources : Screen::Models); break;
         case Hit::Shot: shot_ = std::atoi(b.arg.c_str()); break;
@@ -153,6 +175,7 @@ void Page::tap(const Box& b) {
             const Dialog d = dialog_;
             dialog_ = {};
             if (d.act == Hit::Use) act_.use(d.arg);
+            else if (d.act == Hit::WeatherMode) save_weather({WeatherPreferences::Mode::Automatic, weather_.particles});
             else if (d.act == Hit::Factory) act_.factory();
             else if (d.act == Hit::Remove) { act_.remove(d.arg); go(Screen::Models); }
             else if (d.act == Hit::RemoveSource) act_.remove_source(d.arg);
@@ -197,6 +220,13 @@ bool Page::draw(int w, int h, const Snapshot& s) {
     }
     if (toast_until_ && now >= toast_until_) { toast_until_ = 0; ++rev_; }
     if (screen_ == Screen::Detail) choose_picture();
+    if (screen_ == Screen::Settings && act_.load_weather && act_.save_weather && act_.weather_status) {
+        auto status = act_.weather_status();
+        if (status != weather_status_) {
+            weather_status_ = std::move(status);
+            ++rev_;
+        }
+    }
     if (drawn_rev_ == rev_ && s.version == drawn_version_ && w == w_ && h == h_) return false;
     const bool resized = w != w_ || h != h_;
     w_ = w;
@@ -555,6 +585,30 @@ void Page::draw_settings() {
     canvas_.text(font_, font_.fit(what, 23 * s, maxw), tx, r.y + 92 * s, 23 * s, no ? kAmber : kTextDim);
     if (by_hand) canvas_.text(font_, font_.fit("当前系统版本不会自动展开，需要手动拖动", 23 * s, maxw), tx, r.y + 130 * s, 23 * s, kAmber);
     if (!no) box(r, Hit::Fullscreen);
+    if (act_.load_weather && act_.save_weather) {
+        const bool automatic = weather_.mode == WeatherPreferences::Mode::Automatic;
+        const RectF card{m, r.bottom() + 24 * s, width, (automatic ? 400 : 352) * s};
+        const float gap = 16 * s, inner = width - 64 * s;
+        canvas_.round_rect(card, 26 * s, kTile);
+        canvas_.text(font_, "停车天气", tx, card.y + 50 * s, 29 * s, kText, true);
+        canvas_.text(font_, font_.fit("仅预览，未接入原车背景", 23 * s, inner), tx, card.y + 90 * s, 23 * s, kTextDim);
+        const float bw = (inner + gap) / std::size(WeatherPreferences::choices) - gap;
+        float x = tx;
+        for (const auto& option : WeatherPreferences::choices) {
+            button({x, card.y + 118 * s, bw, 78 * s}, option.title, Hit::WeatherMode, option.key, option.id == weather_.mode ? 1 : 0);
+            x += bw + gap;
+        }
+        const std::string status = weather_error_ ? "保存失败，保留上次设置" : weather_status_;
+        canvas_.text(font_, font_.fit(status, 23 * s, inner), tx, card.y + 238 * s, 23 * s, weather_error_ ? kAmber : kTextDim);
+        const RectF row{tx, card.y + 248 * s, inner, 94 * s};
+        canvas_.text(font_, "雨雪粒子", tx, row.cy() + 10 * s, 27 * s, kText, true);
+        toggle(canvas_, {sw.x, row.cy() - sw.h / 2, sw.w, sw.h}, weather_.particles);
+        box(row, Hit::WeatherParticles);
+        if (automatic) {
+            const char* source = "天气数据来自 Open-Meteo · https://open-meteo.com/ · CC BY 4.0";
+            canvas_.text(font_, font_.fit(source, 22 * s, inner), tx, card.y + 368 * s, 22 * s, kTextDim);
+        }
+    }
     header("车辆模型", false);
 }
 

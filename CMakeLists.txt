@@ -21,6 +21,7 @@ find_library(Z_A NAMES libz.a REQUIRED)
 set(CARPLAY ${CMAKE_CURRENT_SOURCE_DIR}/../MCU2-CarPlay/src CACHE PATH "src folder of MCU2-CarPlay")
 
 add_library(models_core STATIC src/util.cpp src/zip.cpp src/source.cpp src/car.cpp src/manager.cpp src/picture.cpp src/page.cpp
+    src/weather_feed.cpp src/parking_weather.cpp
     ${CARPLAY}/common/log.cpp ${CARPLAY}/ui/canvas.cpp)
 target_include_directories(models_core PUBLIC src ${CARPLAY} ${FREETYPE_INCLUDE_DIRS})
 target_link_libraries(models_core PUBLIC ${FREETYPE_LIBRARIES} ${JPEG_A} ${Z_A} Threads::Threads)

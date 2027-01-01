@@ -1,6 +1,7 @@
 #pragma once
 
 #include "manager.h"
+#include "weather_preferences.h"
 #include "picture.h"
 
 #include "ui/canvas.h"
@@ -21,10 +22,13 @@ public:
         std::function<void(const std::string&, bool)> enable_source;
         std::function<bool(const std::string&, std::string&)> add_source;
         std::function<void(bool)> set_fullscreen;
+        std::function<WeatherPreferences()> load_weather;
+        std::function<bool(const WeatherPreferences&)> save_weather;
+        std::function<std::string()> weather_status; // cached, never performs network I/O
     };
     enum class Hit {
         None, TabModels, TabSources, TabSettings, Card, Back, Shot, Preview, Download, Use, Factory, Remove, Cancel, Check, Add, Toggle, RemoveSource,
-        Fullscreen,
+        Fullscreen, WeatherMode, WeatherParticles,
         Key, Shift, Erase, Prefix, Submit, DialogOk, DialogNo, Toast, Blocked
     };
     struct Box { carplay::RectF rect; Hit id; std::string arg; };
@@ -51,6 +55,7 @@ private:
     struct Dialog { Hit act = Hit::None; std::string arg, title, text, ok; bool danger = false; };
 
     void tap(const Box& b);
+    void save_weather(const WeatherPreferences& next);
     void go(Screen s, const std::string& key = "");
     void ask(Dialog d) { dialog_ = std::move(d); ++rev_; }
     const Box* at(float x, float y) const;
@@ -72,6 +77,9 @@ private:
     bool pressed(Hit id, const std::string& arg = "") const { return press_.id == id && press_.arg == arg && !dragging_; }
 
     Actions act_;
+    WeatherPreferences weather_;
+    std::string weather_status_;
+    bool weather_error_ = false;
     std::vector<std::string> factory_spin_;
     std::vector<std::pair<std::string, std::string>> factory_shots_;
     carplay::Font font_;
